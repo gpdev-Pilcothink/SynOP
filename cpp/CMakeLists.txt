@@ -186,6 +186,43 @@ if(BUILD_TESTING)
     )
     add_test(NAME synop_ue5_adapter_no_except_test COMMAND synop_ue5_adapter_no_except_test)
 
+    # 8b. Unreal Engine 5 standalone E2E serving & artifact distribution examples
+    add_executable(synop_ue5_policy_serve_example
+        "${SYNOP_REPO_ROOT}/examples/unreal/SynopPolicyExportAndServe.cpp"
+    )
+    target_include_directories(synop_ue5_policy_serve_example PRIVATE
+        "${SYNOP_REPO_ROOT}/unreal/Plugins/SynOP/Source/SynOPRuntime/Public"
+    )
+    target_link_libraries(synop_ue5_policy_serve_example PRIVATE SynOP::synop)
+    set_target_properties(synop_ue5_policy_serve_example PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+        BUILD_RPATH "${SYNOP_FFI_LIB_DIR}"
+    )
+    target_compile_options(synop_ue5_policy_serve_example PRIVATE
+        -Wall -Wextra -Werror -fno-exceptions -fno-rtti
+    )
+    add_test(NAME synop_ue5_policy_serve_example COMMAND synop_ue5_policy_serve_example)
+
+    add_executable(synop_ue5_gguf_serve_example
+        "${SYNOP_REPO_ROOT}/examples/unreal/SynopQuantizedGgufServe.cpp"
+    )
+    target_include_directories(synop_ue5_gguf_serve_example PRIVATE
+        "${SYNOP_REPO_ROOT}/unreal/Plugins/SynOP/Source/SynOPRuntime/Public"
+    )
+    target_link_libraries(synop_ue5_gguf_serve_example PRIVATE SynOP::synop)
+    set_target_properties(synop_ue5_gguf_serve_example PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+        BUILD_RPATH "${SYNOP_FFI_LIB_DIR}"
+    )
+    target_compile_options(synop_ue5_gguf_serve_example PRIVATE
+        -Wall -Wextra -Werror -fno-exceptions -fno-rtti
+    )
+    add_test(NAME synop_ue5_gguf_serve_example COMMAND synop_ue5_gguf_serve_example)
+
     # 9. Interop Axis 1 (`synop-translate`) C99 FFI + C++20 RAII tests (standard + no-except/no-rtti)
     add_executable(synop_translate_test tests/translate_test.cpp)
     target_link_libraries(synop_translate_test PRIVATE SynOP::synop)

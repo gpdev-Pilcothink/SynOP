@@ -32,6 +32,9 @@ CUDA_VISIBLE_DEVICES= bash -c 'cd go && go test -v ./...'
 
 # 6. Java 23 Panama FFM build & POM generation
 CUDA_VISIBLE_DEVICES= bash -c 'cd jvm && ./gradlew :synop-java:generatePomFileForMavenJavaPublication :synop-java:test'
+
+# 7. UE5 Plugin (.zip) & Unity UPM (.tgz) pre-flight packaging check
+CUDA_VISIBLE_DEVICES= python3 scripts/package_game_engines.py --dry-run --verify
 ```
 
 ---
@@ -166,4 +169,28 @@ cp LICENSE dist/synop-cpp-sdk/
 tar -czf dist/synop-c-cpp-sdk-0.1.0-linux-x86_64.tar.gz -C dist synop-cpp-sdk
 ```
 
-Cross-platform `libsynop_ffi` binaries (`linux-x86_64`, `macos-arm64`, `windows-x64`), C99/C++20 header archives, the NuGet `.nupkg`, and the npm `.tgz` are automatically built and attached to the GitHub Release by `.github/workflows/release-polyglot.yml` on every `v*` tag push.
+Cross-platform `libsynop_ffi` binaries (`linux-x86_64`, `macos-arm64`, `windows-x64`), C99/C++20 header archives, the NuGet `.nupkg`, the npm `.tgz`, and the self-contained game engine drop-in archives (`SynOP-UE5-Plugin-v<version>.zip` and `com.synop.runtime-<version>.tgz`) are automatically built and attached to the GitHub Release by `.github/workflows/release-polyglot.yml` on every `v*` tag push.
+
+---
+
+## 8. Game Engine Release Archives — UE5 Plugin (`.zip`) & Unity UPM (`.tgz`)
+
+For real-time serving of offline-trained `.safetensors` / `.gguf` weights inside Unreal Engine 5.3+ and Unity 2022.3 LTS / Unity 6, build both drop-in release archives using the zero-dependency Python 3 packager `scripts/package_game_engines.py`:
+
+```bash
+# Dry-run pre-flight validation (checks manifests, headers, and Unity .asmdef layout)
+CUDA_VISIBLE_DEVICES= python3 scripts/package_game_engines.py --dry-run --verify
+
+# Package self-contained UE5 plugin ZIP + Unity UPM TGZ with prebuilt binaries and verify integrity
+CUDA_VISIBLE_DEVICES= python3 scripts/package_game_engines.py \
+  --out-dir target/release-artifacts \
+  --native-lib Linux=target/release/libsynop_ffi.so \
+  --managed-dll csharp/src/SynOP/bin/Release/netstandard2.1/SynOP.dll \
+  --verify
+```
+
+Generated release artifacts:
+- `SynOP-UE5-Plugin-v<version>.zip`: Drop-in `SynOP/` plugin folder bundling `unreal/Plugins/SynOP/`, self-contained C99/C++20 headers (`cpp/include/synop/` + `generated/include/synop_abi.h` under `SynOP/Source/ThirdParty/SynOPFFI/Include/`), `unreal/README.md`, `LICENSE`, and any `--native-lib` binaries.
+- `com.synop.runtime-<version>.tgz`: Standard Unity UPM tarball (`package/` root) bundling `unity/Packages/com.synop.runtime/**` (including `Samples~/ServingAndDistribution/`), `unity/README.md`, `LICENSE`, synced `package/package.json` version, and optional `--managed-dll` / `--native-lib` binaries.
+
+See [docs/guides/unreal-unity-serving-distribution.md](guides/unreal-unity-serving-distribution.md), [unreal/README.md](../unreal/README.md), and [unity/README.md](../unity/README.md) for offline export, content distribution, and hot-swap serving workflows.

@@ -334,8 +334,33 @@ namespace UnityEngine
         };
     }
 
+    public sealed class TextAsset
+    {
+        public string name { get; }
+        public byte[] bytes { get; }
+
+        public TextAsset(byte[] bytes, string name = "TextAsset")
+        {
+            this.bytes = bytes ?? Array.Empty<byte>();
+            this.name = name ?? "TextAsset";
+        }
+    }
+
+    public static class Application
+    {
+        public static string streamingAssetsPath { get; set; } = string.Empty;
+    }
+
+    public static class Debug
+    {
+        public static void Log(object? message) { }
+        public static void LogWarning(object? message) { }
+        public static void LogError(object? message) { }
+    }
+
     public class MonoBehaviour
     {
+        public bool enabled { get; set; } = true;
     }
 
     [AttributeUsage(AttributeTargets.Field)]

@@ -186,12 +186,14 @@ private:
 };
 
 // ============================================================================
-// 3. Include ALL 4 ACTUAL UE5 plugin headers under full macro pollution
+// 3. Include ALL 6 ACTUAL UE5 plugin headers under full macro pollution
 // ============================================================================
 #include "SynopUnrealTypes.h"
 #include "SynopUnrealSpatial.h"
 #include "SynopUnrealMedia.h"
 #include "SynopVecEnvBridge.h"
+#include "SynopModelDistribution.h"
+#include "SynopServingRuntime.h"
 
 // Verify ALL 15 UE5/Windows macros were cleanly preserved (popped) after plugin headers!
 #if !defined(check) || !defined(verify) || !defined(ensure) || !defined(checkf) || \
@@ -647,6 +649,527 @@ void TestUnrealVecEnvAndPpoTrainer()
     std::printf("[PASS] UE5 SynopVecEnvComponent (FSynopVecEnvBridge + live SyncVecEnv + live EnvPpoTrainer)\n");
 }
 
+// ============================================================================
+// Test 5: SynopModelDistribution — Safetensors Manifest, MLP+LoRA Inference, Hot-Swap & Rollback
+// ============================================================================
+void TestUnrealModelDistributionSafetensors()
+{
+    namespace ue = synop::unreal;
+    namespace io = synop::io;
+
+    constexpr size_t kObs = 3u;
+    constexpr size_t kHid = 4u;
+    constexpr size_t kAct = 2u;
+    constexpr size_t kRank = 2u;
+
+    const std::array<float, kObs> ObsMean = {0.2f, -0.1f, 0.5f};
+    const std::array<float, kObs> ObsInvStd = {1.0f, 2.0f, 0.5f};
+    const std::array<float, kHid * kObs> W1 = {
+         0.5f, -0.2f,  0.4f,
+        -0.3f,  0.7f,  0.1f,
+         0.6f,  0.2f, -0.5f,
+         0.1f,  0.4f,  0.8f,
+    };
+    const std::array<float, kHid> B1 = {0.1f, -0.05f, 0.2f, 0.0f};
+    const std::array<float, kAct * kHid> W2V1 = {
+         0.9f,  0.3f,  0.5f,  0.2f,
+        -0.4f, -0.1f,  0.1f, -0.2f,
+    };
+    const std::array<float, kAct> B2V1 = {0.3f, -0.2f};
+    const std::array<float, kRank * kHid> LoraA = {
+        0.25f, -0.10f, 0.15f, 0.20f,
+       -0.05f,  0.30f, 0.10f, 0.05f,
+    };
+    const std::array<float, kAct * kRank> LoraB = {
+         0.40f,  0.20f,
+        -0.15f,  0.10f,
+    };
+    const std::array<float, 1> LoraScaleV1 = {0.5f};
+
+    // v2 shifts logits decisively to Action 1.
+    const std::array<float, kAct * kHid> W2V2 = {
+        -0.6f, -0.2f, -0.3f, -0.1f,
+         0.8f,  0.5f,  0.4f,  0.7f,
+    };
+    const std::array<float, kAct> B2V2 = {-0.5f, 0.9f};
+    const std::array<float, 1> LoraScaleV2 = {0.25f};
+
+    auto BuildSafetensors = [&](
+        const std::array<float, kAct * kHid>& W2Data,
+        const std::array<float, kAct>& B2Data,
+        const std::array<float, 1>& ScaleData
+    ) -> std::vector<uint8_t> {
+        const std::array<int64_t, 1> D3 = {3};
+        const std::array<int64_t, 2> D43 = {4, 3};
+        const std::array<int64_t, 1> D4 = {4};
+        const std::array<int64_t, 2> D24 = {2, 4};
+        const std::array<int64_t, 1> D2 = {2};
+        const std::array<int64_t, 2> D22 = {2, 2};
+        const std::array<int64_t, 1> D1 = {1};
+
+        auto Tm = synop::Tensor::from_f32_finite(ObsMean, D3);
+        auto Ti = synop::Tensor::from_f32_finite(ObsInvStd, D3);
+        auto Tw1 = synop::Tensor::from_f32_finite(W1, D43);
+        auto Tb1 = synop::Tensor::from_f32_finite(B1, D4);
+        auto Tw2 = synop::Tensor::from_f32_finite(W2Data, D24);
+        auto Tb2 = synop::Tensor::from_f32_finite(B2Data, D2);
+        auto Tla = synop::Tensor::from_f32_finite(LoraA, D24);
+        auto Tlb = synop::Tensor::from_f32_finite(LoraB, D22);
+        auto Tls = synop::Tensor::from_f32_finite(ScaleData, D1);
+        REQUIRE(Tm && Ti && Tw1 && Tb1 && Tw2 && Tb2 && Tla && Tlb && Tls);
+
+        const std::array<std::string_view, 9> Names = {
+            "obs_mean", "obs_inv_std", "w1", "b1", "w2", "b2", "lora_a", "lora_b", "lora_scale"
+        };
+        const std::array<const synop::Tensor*, 9> Ptrs = {
+            &Tm.value(), &Ti.value(), &Tw1.value(), &Tb1.value(), &Tw2.value(),
+            &Tb2.value(), &Tla.value(), &Tlb.value(), &Tls.value()
+        };
+        auto Bytes = io::serialize_safetensors(Names, Ptrs);
+        REQUIRE(Bytes.has_value() && !Bytes.value().empty());
+        return std::move(Bytes.value());
+    };
+
+    auto RefLogits = [&](
+        const std::array<float, kAct * kHid>& W2Data,
+        const std::array<float, kAct>& B2Data,
+        float Scale,
+        const std::array<float, kObs>& Obs
+    ) -> std::array<double, kAct> {
+        std::array<double, kObs> X{};
+        for (size_t i = 0u; i < kObs; ++i)
+        {
+            X[i] = (static_cast<double>(Obs[i]) - static_cast<double>(ObsMean[i])) *
+                   static_cast<double>(ObsInvStd[i]);
+        }
+        std::array<double, kHid> H{};
+        for (size_t h = 0u; h < kHid; ++h)
+        {
+            double Acc = static_cast<double>(B1[h]);
+            for (size_t i = 0u; i < kObs; ++i) Acc += X[i] * static_cast<double>(W1[h * kObs + i]);
+            H[h] = (Acc > 0.0) ? Acc : 0.0;
+        }
+        std::array<double, kRank> Low{};
+        for (size_t r = 0u; r < kRank; ++r)
+        {
+            double Acc = 0.0;
+            for (size_t h = 0u; h < kHid; ++h) Acc += H[h] * static_cast<double>(LoraA[r * kHid + h]);
+            Low[r] = Acc;
+        }
+        std::array<double, kAct> Out{};
+        for (size_t a = 0u; a < kAct; ++a)
+        {
+            double Acc = static_cast<double>(B2Data[a]);
+            for (size_t h = 0u; h < kHid; ++h) Acc += H[h] * static_cast<double>(W2Data[a * kHid + h]);
+            double Delta = 0.0;
+            for (size_t r = 0u; r < kRank; ++r) Delta += Low[r] * static_cast<double>(LoraB[a * kRank + r]);
+            Out[a] = Acc + Delta * static_cast<double>(Scale);
+        }
+        return Out;
+    };
+
+    const std::vector<uint8_t> V1Bytes = BuildSafetensors(W2V1, B2V1, LoraScaleV1);
+    const std::vector<uint8_t> V2Bytes = BuildSafetensors(W2V2, B2V2, LoraScaleV2);
+
+    const ue::FSynopArtifactManifest Manifest =
+        ue::FSynopLinearPolicyModel::BuildManifest(kObs, kHid, kAct, true, true);
+
+    // Reject wrong-shape manifest
+    const ue::FSynopArtifactManifest WrongManifest =
+        ue::FSynopLinearPolicyModel::BuildManifest(kObs + 1u, kHid, kAct, true, true);
+    {
+        auto BundleV1 = io::deserialize_safetensors(V1Bytes);
+        REQUIRE(BundleV1.has_value());
+        REQUIRE(Manifest.ValidateSafetensors(BundleV1.value()).has_value());
+        REQUIRE(!WrongManifest.ValidateSafetensors(BundleV1.value()).has_value());
+    }
+
+    // Reject missing key & NaN tensor in manifest validation
+    {
+        const float NanData[2] = {1.0f, std::numeric_limits<float>::quiet_NaN()};
+        const std::array<int64_t, 1> D2 = {2};
+        auto NanTensor = synop::Tensor::from_f32(NanData, D2);
+        REQUIRE(NanTensor.has_value());
+        const std::array<std::string_view, 1> Names = {"b2"};
+        const std::array<const synop::Tensor*, 1> Ptrs = {&NanTensor.value()};
+        auto NanBytes = io::serialize_safetensors(Names, Ptrs);
+        REQUIRE(NanBytes.has_value());
+        auto NanBundle = io::deserialize_safetensors(NanBytes.value());
+        REQUIRE(NanBundle.has_value());
+
+        ue::FSynopArtifactManifest NanManifest{};
+        NanManifest.AddTensor(ue::FSynopTensorSpec::Exact("b2", {2}, true, true));
+        auto NanCheck = NanManifest.ValidateSafetensors(NanBundle.value());
+        REQUIRE(!NanCheck.has_value() && NanCheck.error().code == SYNOP_ERR_NON_FINITE);
+
+        auto MissingCheck = Manifest.ValidateSafetensors(NanBundle.value());
+        REQUIRE(!MissingCheck.has_value() && MissingCheck.error().code == SYNOP_ERR_INVALID_ARG);
+    }
+
+    // Load v1 from UE5 TArray<uint8_t> and verify exact inference + softmax
+    TArray<uint8_t> ArrV1(V1Bytes.data(), static_cast<int32_t>(V1Bytes.size()));
+    ue::FSynopLinearPolicyModel Policy;
+    REQUIRE(Policy.LoadFromMemory(TArrayView<const uint8_t>(ArrV1), &Manifest, "v1").has_value());
+    REQUIRE(Policy.IsLoaded() && Policy.HasObsNorm() && Policy.HasLora());
+    REQUIRE(Policy.ObsDim() == kObs && Policy.HiddenDim() == kHid && Policy.ActionDim() == kAct);
+    const uint64_t GenV1 = Policy.ActiveGeneration();
+    REQUIRE(GenV1 >= 1u);
+
+    const std::array<float, kObs> SampleObs = {0.9f, 0.4f, 1.3f};
+    const TArray<float> ObsArr(SampleObs.data(), static_cast<int32_t>(kObs));
+    TArray<float> Logits;
+    TArray<float> Probs;
+    REQUIRE(Policy.InferLogits(TArrayView<const float>(ObsArr), Logits).has_value());
+    REQUIRE(Policy.InferProbabilities(TArrayView<const float>(ObsArr), Probs).has_value());
+    REQUIRE(Logits.Num() == static_cast<int32_t>(kAct));
+    REQUIRE(Probs.Num() == static_cast<int32_t>(kAct));
+
+    const auto RefV1 = RefLogits(W2V1, B2V1, LoraScaleV1[0], SampleObs);
+    REQUIRE_NEAR(Logits[0], RefV1[0], 1e-4);
+    REQUIRE_NEAR(Logits[1], RefV1[1], 1e-4);
+    REQUIRE_NEAR(Probs[0] + Probs[1], 1.0, 1e-5);
+    REQUIRE(Logits[0] > Logits[1]);
+
+    // Reject NaN observation at inference time
+    const float NanObs[3] = {0.1f, std::numeric_limits<float>::quiet_NaN(), 0.2f};
+    auto NanInfer = Policy.InferLogits(TArrayView<const float>(NanObs, 3), Logits);
+    REQUIRE(!NanInfer.has_value() && NanInfer.error().code == SYNOP_ERR_NON_FINITE);
+
+    // Hot-swap v1 -> v2 and verify live cutover + rollback
+    TArray<uint8_t> ArrV2(V2Bytes.data(), static_cast<int32_t>(V2Bytes.size()));
+    auto SwapRes = Policy.HotSwapFromMemory(TArrayView<const uint8_t>(ArrV2), &Manifest, "v2");
+    REQUIRE(SwapRes.has_value());
+    REQUIRE(SwapRes.value().previous_gen == GenV1);
+    REQUIRE(SwapRes.value().active_gen > GenV1);
+    REQUIRE(SwapRes.value().rollback_retained == 1u);
+    REQUIRE(Policy.CanRollback());
+
+    REQUIRE(Policy.InferLogits(TArrayView<const float>(ObsArr), Logits).has_value());
+    const auto RefV2 = RefLogits(W2V2, B2V2, LoraScaleV2[0], SampleObs);
+    REQUIRE_NEAR(Logits[0], RefV2[0], 1e-4);
+    REQUIRE_NEAR(Logits[1], RefV2[1], 1e-4);
+    REQUIRE(Logits[1] > Logits[0]);
+
+    // Rollback v2 -> v1
+    auto RollbackRes = Policy.Rollback();
+    REQUIRE(RollbackRes.has_value());
+    REQUIRE(RollbackRes.value().rollback_retained == 0u);
+    REQUIRE(!Policy.CanRollback());
+
+    REQUIRE(Policy.InferLogits(TArrayView<const float>(ObsArr), Logits).has_value());
+    REQUIRE_NEAR(Logits[0], RefV1[0], 1e-4);
+    REQUIRE_NEAR(Logits[1], RefV1[1], 1e-4);
+
+    // Second hot-swap + explicit commit drops rollback state
+    auto Swap2Res = Policy.HotSwapFromMemory(TArrayView<const uint8_t>(ArrV2), &Manifest, "v2-final");
+    REQUIRE(Swap2Res.has_value() && Policy.CanRollback());
+    REQUIRE(Policy.CommitHotSwap().has_value());
+    REQUIRE(!Policy.CanRollback());
+    REQUIRE(!Policy.Rollback().has_value());
+
+    std::printf("[PASS] UE5 SynopModelDistribution (Safetensors manifest + MLP/LoRA inference + hot-swap + rollback)\n");
+}
+
+// ============================================================================
+// Test 6: SynopModelDistribution — GGUF v3 Distribution, Manifest & Quantized Linear
+// ============================================================================
+void TestUnrealModelDistributionGguf()
+{
+    namespace ue = synop::unreal;
+    namespace io = synop::io;
+    namespace cmp = synop::compute;
+
+    constexpr size_t kOut = 2u;
+    constexpr size_t kIn = 256u;
+
+    std::vector<float> WVals(kOut * kIn, 0.0f);
+    for (size_t o = 0u; o < kOut; ++o)
+    {
+        for (size_t k = 0u; k < kIn; ++k)
+        {
+            WVals[o * kIn + k] = 0.05f * std::sin(static_cast<float>(o * 11u + k) * 0.17f);
+        }
+    }
+    const std::array<float, kOut> BVals = {0.2f, -0.3f};
+    const std::array<int64_t, 2> WDims = {static_cast<int64_t>(kOut), static_cast<int64_t>(kIn)};
+    const std::array<int64_t, 1> BDims = {static_cast<int64_t>(kOut)};
+
+    auto TW = synop::Tensor::from_f32_finite(WVals, WDims);
+    auto TB = synop::Tensor::from_f32_finite(BVals, BDims);
+    REQUIRE(TW && TB);
+
+    auto Writer = io::GgufWriter::create();
+    REQUIRE(Writer.has_value());
+    REQUIRE(Writer.value().add_meta_str("general.architecture", "synop-ue5-test").has_value());
+    REQUIRE(Writer.value().add_dense_tensor("proj.weight", TW.value()).has_value());
+    REQUIRE(Writer.value().add_dense_tensor("proj.bias", TB.value()).has_value());
+    auto GBytes = Writer.value().finish_bytes();
+    REQUIRE(GBytes.has_value() && !GBytes.value().empty());
+
+    ue::FSynopArtifactManifest Manifest{};
+    Manifest.AddTensor(ue::FSynopTensorSpec::Exact("proj.weight", {2, 256}, true));
+    Manifest.AddTensor(ue::FSynopTensorSpec::Exact("proj.bias", {2}, true));
+
+    ue::FSynopArtifactManifest BadManifest{};
+    BadManifest.AddTensor(ue::FSynopTensorSpec::Exact("proj.weight", {4, 256}, true));
+
+    ue::FSynopTrainedArtifactStore Store;
+    REQUIRE(!Store.LoadGgufFromMemory(GBytes.value(), &BadManifest, "bad").has_value());
+    auto Slot = Store.LoadGgufFromMemory(GBytes.value(), &Manifest, "gguf-v3");
+    REQUIRE(Slot.has_value() && Store.HasGguf() && Slot.value().TensorCount == 2u);
+    REQUIRE(Store.ActiveGguf().version().value() == 3u);
+
+    auto UnpackedW = ue::FSynopTrainedArtifactStore::ExtractGgufF32Tensor(Store.ActiveGguf(), "proj.weight");
+    auto UnpackedB = ue::FSynopTrainedArtifactStore::ExtractGgufF32Tensor(Store.ActiveGguf(), "proj.bias");
+    REQUIRE(UnpackedW.has_value() && UnpackedB.has_value());
+
+    TArray<float> XArr(static_cast<int32_t>(kIn));
+    for (size_t k = 0u; k < kIn; ++k) XArr[static_cast<int32_t>(k)] = 0.4f * std::cos(static_cast<float>(k) * 0.11f);
+    const std::array<int64_t, 2> XDims = {1, static_cast<int64_t>(kIn)};
+    auto XT = ue::FromTArrayViewFinite(TArrayView<const float>(XArr), XDims);
+    REQUIRE(XT.has_value());
+
+    std::array<double, kOut> Ref{};
+    for (size_t o = 0u; o < kOut; ++o)
+    {
+        double Acc = static_cast<double>(BVals[o]);
+        for (size_t k = 0u; k < kIn; ++k)
+        {
+            Acc += static_cast<double>(XArr[static_cast<int32_t>(k)]) * static_cast<double>(WVals[o * kIn + k]);
+        }
+        Ref[o] = Acc;
+    }
+
+    auto PackedQ8 = cmp::gguf_pack_q8_0(UnpackedW.value().as_tensor());
+    REQUIRE(PackedQ8.has_value());
+    auto YQ8 = cmp::gguf_linear(
+        XT.value().as_tensor(),
+        PackedQ8.value(),
+        kOut,
+        kIn,
+        cmp::GgufScheme::Q8_0,
+        &UnpackedB.value().as_tensor()
+    );
+    REQUIRE(YQ8.has_value() && YQ8.value().assert_finite().has_value());
+    TArray<float> OutQ8;
+    REQUIRE(ue::CopyF32ToTArray(YQ8.value(), OutQ8).has_value());
+    REQUIRE(OutQ8.Num() == static_cast<int32_t>(kOut));
+    REQUIRE_NEAR(OutQ8[0], Ref[0], 0.05);
+    REQUIRE_NEAR(OutQ8[1], Ref[1], 0.05);
+
+    auto Fp8W = cmp::quantize_fp8_e4m3(UnpackedW.value().as_tensor(), true);
+    REQUIRE(Fp8W.has_value());
+    auto YFp8 = cmp::fp8_scaled_linear(
+        XT.value().as_tensor(),
+        Fp8W.value().w_fp8,
+        Fp8W.value().scale,
+        false,
+        &UnpackedB.value().as_tensor()
+    );
+    REQUIRE(YFp8.has_value() && YFp8.value().assert_finite().has_value());
+    TArray<float> OutFp8;
+    REQUIRE(ue::CopyF32ToTArray(YFp8.value(), OutFp8).has_value());
+    REQUIRE_NEAR(OutFp8[0], Ref[0], 0.25);
+    REQUIRE_NEAR(OutFp8[1], Ref[1], 0.25);
+
+    std::printf("[PASS] UE5 SynopModelDistribution GGUF (parse + manifest + Q8_0 & FP8 quantized linear)\n");
+}
+
+// ============================================================================
+// Test 7: SynopServingRuntime — FSynopNpcDialogueSession (Prefix Cache + Grammar + LoRA)
+// ============================================================================
+void TestUnrealServingNpcDialogue()
+{
+    namespace ue = synop::unreal;
+
+    ue::FSynopNpcDialogueConfig Cfg{};
+    Cfg.VocabSize = 8u;
+    Cfg.PageSizeTokens = 4u;
+    Cfg.MaxNewTokens = 8u;
+    Cfg.PersonaLoraId = 7u;
+    Cfg.bGreedy = true;
+    Cfg.VocabEntries = {
+        "<eos>",
+        "{\"cmd\":\"",
+        "trade",
+        "patrol",
+        "attack",
+        "\"}",
+        "FORBIDDEN_TOKEN",
+        "extra",
+    };
+    Cfg.SpecialTokenIds = {0u};
+    Cfg.EosTokenIds = {0u};
+    // Strictly allow JSON command grammar tokens only (token 6 is forbidden!).
+    Cfg.AllowedGrammarTokens = {0u, 1u, 2u, 5u};
+
+    ue::FSynopNpcDialogueSession Session;
+    REQUIRE(Session.Initialize(Cfg).has_value());
+    REQUIRE(Session.IsInitialized());
+    REQUIRE(Session.ActivePersonaLoraId() == 7u);
+    REQUIRE(Session.HasGrammarConstraint());
+    REQUIRE(Session.ResidentLoraAdapterCount().has_value());
+
+    // Prefix cache: 8 tokens = 2 pages of 4 tokens
+    const std::array<uint32_t, 8> SystemPrompt = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 1u};
+    auto FirstPrime = Session.PrimeSystemPromptPrefix(SystemPrompt);
+    REQUIRE(FirstPrime.has_value());
+    REQUIRE(FirstPrime.value().matched_tokens == 0u);
+
+    auto SecondPrime = Session.PrimeSystemPromptPrefix(SystemPrompt);
+    REQUIRE(SecondPrime.has_value());
+    REQUIRE(SecondPrime.value().matched_pages == 2u);
+    REQUIRE(SecondPrime.value().matched_tokens == 8u);
+    REQUIRE(SecondPrime.value().recompute_saved_tokens == 8u);
+
+    // Different NPC persona LoRA ID must NOT falsely collide with persona 7's cached pages
+    Session.SetPersonaLoraId(99u);
+    auto OtherPersonaPrime = Session.PrimeSystemPromptPrefix(SystemPrompt);
+    REQUIRE(OtherPersonaPrime.has_value());
+    REQUIRE(OtherPersonaPrime.value().matched_tokens == 0u);
+
+    // Switching back to persona 7 hits the original cached prefix pages again
+    Session.SetPersonaLoraId(7u);
+    auto ThirdPrime = Session.PrimeSystemPromptPrefix(SystemPrompt);
+    REQUIRE(ThirdPrime.has_value() && ThirdPrime.value().matched_tokens == 8u);
+    REQUIRE(Session.TotalPrefixHitTokens() == 16u);
+    auto Metrics = Session.PrefixCacheMetrics();
+    REQUIRE(Metrics.has_value() && Metrics.value().hit_tokens_total >= 16u);
+
+    // Stream tokens within a 2-token-per-tick UE5 frame budget while testing grammar masking
+    REQUIRE(Session.ResetTurn(SystemPrompt).has_value());
+    std::string FullOutput;
+
+    // Tick 1 (budget = 2): raw logits heavily prefer FORBIDDEN token 6 (+20.0), but grammar FSM
+    // must mask token 6 out and emit allowed tokens 1 ("{\"cmd\":\"") and 2 ("trade")!
+    auto Tick1 = Session.StepTokens(
+        2u,
+        [](uint32_t LocalStep, std::span<const uint32_t>, std::span<float> OutLogits) noexcept -> synop::Expected<void> {
+            for (float& V : OutLogits) V = -5.0f;
+            OutLogits[6] = 20.0f; // Disallowed by grammar bitmask!
+            OutLogits[LocalStep == 0u ? 1u : 2u] = 4.0f;
+            return {};
+        }
+    );
+    REQUIRE(Tick1.has_value());
+    REQUIRE(Tick1.value().TokensEmittedThisTick == 2u);
+    REQUIRE(!Tick1.value().bFinished);
+    REQUIRE(Tick1.value().EmittedTokenIds.size() == 2u);
+    REQUIRE(Tick1.value().EmittedTokenIds[0] == 1u && Tick1.value().EmittedTokenIds[1] == 2u);
+    REQUIRE(Tick1.value().ActivePersonaLoraId == 7u);
+    FullOutput += Tick1.value().DeltaText;
+
+    // Tick 2 (budget = 4): emits token 5 ("\"}") then EOS token 0 -> stops early at 2 tokens!
+    auto Tick2 = Session.StepTokens(
+        4u,
+        [](uint32_t LocalStep, std::span<const uint32_t>, std::span<float> OutLogits) noexcept -> synop::Expected<void> {
+            for (float& V : OutLogits) V = -5.0f;
+            OutLogits[6] = 20.0f; // Still disallowed
+            OutLogits[LocalStep == 0u ? 5u : 0u] = 4.0f;
+            return {};
+        }
+    );
+    REQUIRE(Tick2.has_value());
+    REQUIRE(Tick2.value().TokensEmittedThisTick == 2u);
+    REQUIRE(Tick2.value().bFinished);
+    REQUIRE(Tick2.value().StopReason == synop::serve::StopReason::EosToken);
+    FullOutput += Tick2.value().DeltaText;
+    REQUIRE(FullOutput == "{\"cmd\":\"trade\"}");
+
+    Session.Shutdown();
+    REQUIRE(!Session.IsInitialized());
+    std::printf("[PASS] UE5 SynopServingRuntime Dialogue (PrefixRadixCache + GrammarBitmaskFsm + MultiLoRA + streaming)\n");
+}
+
+// ============================================================================
+// Test 8: SynopServingRuntime — FSynopPipelineServeBridge (4 Paradigms + Finite Guard)
+// ============================================================================
+void TestUnrealServingPipelineBridge()
+{
+    namespace ue = synop::unreal;
+    namespace srv = synop::serve;
+
+    static constexpr std::string_view kTinyLlamaJson =
+        R"({"model_type":"llama","vocab_size":32,"hidden_size":16,"intermediate_size":32,"num_hidden_layers":1,"num_attention_heads":2,"num_key_value_heads":2,"max_position_embeddings":32})";
+
+    auto Bundle = srv::ServingRuntimeBundle::from_hf_json(kTinyLlamaJson, 42u, 8u);
+    REQUIRE(Bundle.has_value());
+
+    auto Greedy = srv::sampling_params_greedy(4u);
+    REQUIRE(Greedy.has_value());
+    const std::array<uint32_t, 1> Eos = {0u};
+    auto StopEval = srv::StopCriteriaEvaluator::create(Eos, 4u, 0u);
+    REQUIRE(StopEval.has_value());
+
+    ue::FSynopPipelineServeBridge Bridge;
+    REQUIRE(Bridge.Initialize().has_value());
+    REQUIRE(Bridge.IsInitialized());
+
+    // Register all 4 serving pipeline paradigms
+    REQUIRE(Bridge.RegisterAutoregressive("npc_chat", Bundle.value(), Greedy.value(), StopEval.value(), 42u).has_value());
+    REQUIRE(Bridge.RegisterEncoder("scene_embed", Bundle.value(), srv::EncoderPoolingMode::MeanPool, true).has_value());
+
+    TArray<float> Lower(16);
+    TArray<float> Upper(16);
+    for (int32_t i = 0; i < 16; ++i)
+    {
+        Lower[i] = -1.0f;
+        Upper[i] = 1.0f;
+    }
+    REQUIRE(Bridge.RegisterRealtimeControl(
+        "locomotion_ctrl",
+        Bundle.value(),
+        TArrayView<const float>(Lower),
+        TArrayView<const float>(Upper),
+        60.0f,
+        4u
+    ).has_value());
+    REQUIRE(Bridge.RegisterWorldRollout("world_sim", Bundle.value()).has_value());
+
+    REQUIRE(Bridge.RouteCount().value() == 4u);
+    REQUIRE(Bridge.RouteKind("npc_chat").value() == srv::PipelineKind::Autoregressive);
+    REQUIRE(Bridge.RouteKind("scene_embed").value() == srv::PipelineKind::Encoder);
+    REQUIRE(Bridge.RouteKind("locomotion_ctrl").value() == srv::PipelineKind::RealtimeControl);
+    REQUIRE(Bridge.RouteKind("world_sim").value() == srv::PipelineKind::WorldRollout);
+
+    // Execute live routes on UE5 TArray<float> [1, 2, 16] hidden states
+    TArray<float> InputArr(32);
+    for (int32_t i = 0; i < 32; ++i)
+    {
+        InputArr[i] = 0.05f * static_cast<float>((i % 7) - 3);
+    }
+    const std::array<int64_t, 3> InDims = {1, 2, 16};
+
+    TArray<float> OutAr;
+    auto ArRes = Bridge.ExecuteRoute("npc_chat", TArrayView<const float>(InputArr), InDims, OutAr, 2u, 16u);
+    REQUIRE(ArRes.has_value());
+    REQUIRE(ArRes.value().info.steps_executed >= 1u);
+    REQUIRE(!ArRes.value().generated_tokens.empty());
+    REQUIRE(OutAr.Num() == static_cast<int32_t>(ArRes.value().generated_tokens.size()));
+
+    TArray<float> OutEnc;
+    auto EncRes = Bridge.ExecuteRoute("scene_embed", TArrayView<const float>(InputArr), InDims, OutEnc, 1u, 0u);
+    REQUIRE(EncRes.has_value());
+    REQUIRE(EncRes.value().info.steps_executed >= 1u);
+    REQUIRE(OutEnc.Num() == 4);
+
+    TArray<float> OutCtrl;
+    auto CtrlRes = Bridge.ExecuteRoute("locomotion_ctrl", TArrayView<const float>(InputArr), InDims, OutCtrl, 1u, 0u);
+    REQUIRE(CtrlRes.has_value());
+    REQUIRE(CtrlRes.value().info.steps_executed == 1u);
+    REQUIRE(CtrlRes.value().info.safety_clamped == 1u);
+    REQUIRE(OutCtrl.Num() == 4);
+
+    // NaN input must be rejected across the finite ingress boundary
+    InputArr[5] = std::numeric_limits<float>::quiet_NaN();
+    auto NanExec = Bridge.ExecuteRoute("scene_embed", TArrayView<const float>(InputArr), InDims, OutEnc, 1u, 0u);
+    REQUIRE(!NanExec.has_value() && NanExec.error().code == SYNOP_ERR_NON_FINITE);
+
+    Bridge.Shutdown();
+    REQUIRE(!Bridge.IsInitialized());
+    std::printf("[PASS] UE5 SynopServingRuntime PipelineBridge (Autoregressive + Encoder + RealtimeControl + WorldRollout)\n");
+}
+
 } // namespace
 
 int main()
@@ -661,6 +1184,10 @@ int main()
     TestUnrealSpatialAnd3dgs();
     TestUnrealMediaAndAudio();
     TestUnrealVecEnvAndPpoTrainer();
+    TestUnrealModelDistributionSafetensors();
+    TestUnrealModelDistributionGguf();
+    TestUnrealServingNpcDialogue();
+    TestUnrealServingPipelineBridge();
 
     std::printf("[PASS] ALL UE5 native C++20 adapter tests passed under macro-polluted -fno-exceptions -fno-rtti!\n");
     return 0;

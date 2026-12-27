@@ -48,18 +48,24 @@ SynOP/
 │       ├── SynOP.Tests/               # xUnit Stage 0-4 (26 PASS, 172/172 Unsafe.SizeOf POD + 20/20 라이브 RL 트레이너)
 │       └── SynOP.UnityAdapterTests/   # xUnit UNITY_5_3_OR_NEWER 실컴파일·라이브 어댑터 테스트 (6 PASS)
 ├── scripts/pack_unity_upm.sh          # netstandard2.1 + libsynop_ffi 빌드 및 UPM Plugins/ 스테이징
+├── scripts/package_game_engines.py    # UE5 .zip + Unity UPM com.synop.runtime-<ver>.tgz 릴리스 패키징·무결성 검증
 └── unity/
+    ├── README.md                      # Unity 2022.3 LTS / Unity 6 서빙·배포 드롭인 가이드
     └── Packages/
         └── com.synop.runtime/         # Unity Package Manager (UPM) 배포 루트
             ├── package.json
             ├── Runtime/
-            │   ├── SynOP.Runtime.asmdef   (allowUnsafeCode: true)
             │   └── Unity/                 # 별도 디렉터리로 .asmdef 충돌 제거
-            │       ├── SynOP.Unity.asmdef (references SynOP.Runtime, defineConstraints: UNITY_5_3_OR_NEWER)
-            │       ├── SynopUnityExtensions.cs  # Unity.Collections.NativeArray<T> zero-copy Tensor bridge
-            │       ├── MediaInterop.cs          # Texture2D <-> NCHW Tensor, AudioClip <-> Mono PCM Tensor
-            │       ├── SpatialInterop.cs        # Camera / Transform <-> 3DGS CameraIntrinsics & 7D Pose
-            │       └── SynopVecEnvBehaviour.cs  # Unity FixedUpdate multi-agent SyncVecEnv / IL2CPP AOT bridge
+            │       ├── SynOP.Unity.asmdef (precompiledReferences: SynOP.dll, defineConstraints: UNITY_5_3_OR_NEWER)
+            │       ├── SynopModelDistribution.cs    # .safetensors/.gguf 아티팩트 매니페스트·FiniteState 검증·스토어·선형 정책 모델
+            │       ├── SynopServingRuntime.cs       # 프레임 버짓(SynopInferenceBudget)·NPC 스트리밍 대화(PrefixCache/Multi-LoRA/GrammarFSM)
+            │       ├── SynopModelServingBehaviour.cs # TextAsset/StreamingAssets/Addressables 로드·핫스왑·롤백 MonoBehaviour
+            │       ├── SynopUnityExtensions.cs      # Unity.Collections.NativeArray<T> zero-copy Tensor bridge
+            │       ├── MediaInterop.cs              # Texture2D <-> NCHW Tensor, AudioClip <-> Mono PCM Tensor
+            │       ├── SpatialInterop.cs            # Camera / Transform <-> 3DGS CameraIntrinsics & 7D Pose
+            │       └── SynopVecEnvBehaviour.cs      # Unity FixedUpdate multi-agent SyncVecEnv / IL2CPP AOT bridge
+            ├── Samples~/
+            │   └── ServingAndDistribution/          # UPM Import 가능 실전 서빙·배포 샘플 5종
             └── Plugins/
                 ├── Managed/           # SynOP.dll (netstandard2.1, scripts/pack_unity_upm.sh 스테이징)
                 ├── Linux/x86_64/      # libsynop_ffi.so, libsynop_ffi.a
@@ -103,7 +109,23 @@ SynOP/
 
 ---
 
-## 5. Unity 실기 검증 범위 및 제약 고지
+## 5. 오프라인 학습 → 경량 가중치 배포 → 실시간 서빙 계층 및 UPM 릴리스 패키징
+
+Unity 게임 클라이언트 안에는 학습 프레임워크를 넣지 않고, **Python(`synop-rs`) 또는 Rust에서 오프라인 학습·양자화 → 경량 `.safetensors` / `.gguf` (+ 선택 LoRA) 가중치 배포 → Unity `Mono` / `IL2CPP AOT`에서 프레임 버짓·무중단 핫스왑 서빙**의 2단계 파이프라인을 표준으로 사용한다.
+
+- **아티팩트 배포·검증 (`SynopModelDistribution.cs`)**:
+  - `TextAsset` (`.safetensors.bytes`), `StreamingAssets/`, `Addressables` 경로에서 로드한 가중치를 UE5와 동일한 표준 PyTorch/Rust `[Out, In]` 단일 스키마 기반 `SynopArtifactManifest`(`w1: [HiddenDim, ObsDim]`, `b1: [HiddenDim]`, `w2: [ActionDim, HiddenDim]`, `b2: [ActionDim]`, 선택 `obs_mean`/`obs_inv_std: [ObsDim]`, `lora_a: [LoraRank, HiddenDim|ObsDim]`, `lora_b: [ActionDim, LoraRank]`, `lora_scale: [1]`)와 IEEE-754 유한성 검사(`NaN`/`Inf` 거부)로 검증한 뒤 `SynopTrainedArtifactStore` / `SynopLinearPolicyModel`로 활성화한다.
+- **프레임 버짓 실시간 서빙 (`SynopServingRuntime.cs`, `SynopModelServingBehaviour.cs`)**:
+  - `SynopInferenceBudget`(프레임당 최대 토큰·밀리초 제한)과 `SynopNpcDialogueSession`(`PrefixRadixCache` + `MultiLoraBatchDispatcher` + `GrammarBitmaskFsm` + `ByteVocabDetokenizer`)으로 프레임 드롭 없는 NPC 대화·정책 추론을 수행한다.
+  - `SynopModelServingBehaviour`는 `OnEnable` 로드, `FixedUpdate`/`Update` 0-GC 추론, `WeightHotSwapCoordinator` 기반 무중단 핫스왑·즉시 롤백, `OnDisable`/`OnDestroy` 결정적 네이티브 해제를 제공한다.
+  - 종단간 오프라인 내보내기·배포·서빙 패턴은 [docs/guides/unreal-unity-serving-distribution.md](../guides/unreal-unity-serving-distribution.md) 및 [unity/README.md](../../unity/README.md)에 정리되어 있다.
+- **표준 UPM 타르볼 패키징 (`com.synop.runtime-<version>.tgz`)**:
+  - 무의존성 Python 3 스크립트 `scripts/package_game_engines.py`가 `unity/Packages/com.synop.runtime/**`(`Samples~/ServingAndDistribution/` 포함), `unity/README.md`, `LICENSE`, `package/package.json` 버전 동기화 및 `.asmdef` 충돌 검사를 거쳐 `com.synop.runtime-<version>.tgz`를 생성·자체 검증한다(`--dry-run` / `--verify`).
+  - `v*` 태그 푸시 시 `.github/workflows/release-polyglot.yml`의 `game-engines` 잡이 멀티플랫폼 `libsynop_ffi`와 `netstandard2.1` `SynOP.dll`을 포함해 `com.synop.runtime-<version>.tgz`(및 UE5 `SynOP-UE5-Plugin-v<version>.zip`)를 GitHub Release에 자동 첨부한다.
+
+---
+
+## 6. Unity 실기 검증 범위 및 제약 고지
 
 - 리눅스 워크스테이션에서는 `.NET 8 SDK` (`dotnet test` — `netstandard2.1` 컴파일 + `net8.0` 런타임 실행)로 **1,722개 C99 P/Invoke 호출, 172개 `Unsafe.SizeOf` Blittable 레이아웃, 20/20 라이브 RL 트레이너 GCHandle 정적 트램펄린 콜백, 0-GC Span 경로, `UNITY_5_3_OR_NEWER` 어댑터 4종(테스트 심 경유)**을 실제 `libsynop_ffi.so`에 링크해 종단간 검증 완료했다(총 32/32 xUnit PASS).
 - 실제 Unity Editor(2022.3 LTS / Unity 6) Import 및 iOS/Android/WebGL IL2CPP AOT 실기 빌드는 Unity 설치 환경에서 별도 확인이 필요하다.

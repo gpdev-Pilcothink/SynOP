@@ -1,17 +1,31 @@
 {
   "name": "com.synop.runtime",
-  "version": "0.0.1",
+  "version": "0.1.0-alpha.1",
   "displayName": "SynOP Native Runtime (Rust C99 ABI + Unity IL2CPP)",
-  "description": "Pure Rust multi-hardware deep learning, inference serving, and universal RL runtime for Unity (Mono & IL2CPP AOT, zero-GC Span/NativeArray interop).",
+  "description": "Pure Rust multi-hardware deep learning, zero-GC real-time model serving, and offline-trained artifact distribution (.safetensors / .gguf) for Unity (Mono & IL2CPP AOT, Span/NativeArray interop).",
   "unity": "2022.3",
-  "license": "MIT OR Apache-2.0",
+  "license": "MITNC-1.0",
+  "documentationUrl": "https://synop-rs.github.io/SynOP/",
+  "author": {
+    "name": "SynOP Contributors",
+    "url": "https://github.com/synop-rs/SynOP"
+  },
   "keywords": [
     "synop",
     "rust",
     "machine-learning",
-    "reinforcement-learning",
     "inference",
+    "model-serving",
+    "safetensors",
+    "gguf",
     "il2cpp",
     "native"
+  ],
+  "samples": [
+    {
+      "displayName": "Model Serving & Trained Artifact Distribution",
+      "description": "Practical Unity 2022.3+ / Unity 6 examples for zero-GC .safetensors policy serving, live weight hot-swap & rollback, streaming NPC dialogue with prefix caching and Multi-LoRA, Texture2D vision classification, AudioClip voice command triggers, and quantized .gguf inference.",
+      "path": "Samples~/ServingAndDistribution"
+    }
   ]
 }
