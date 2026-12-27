@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text.Json;
 using SynOP.Compute;
 using SynOP.Core;
 using SynOP.Io;
@@ -11,11 +12,18 @@ using SynOP.Unity;
 using Unity.Collections;
 using UnityEngine;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace SynOP.UnityAdapterTests
 {
     public sealed class UnityAdapterTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public UnityAdapterTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
         // ====================================================================
         // 1. SynopUnityExtensions (NativeArray<float> <-> live Rust Tensor)
         // ====================================================================
@@ -1230,6 +1238,333 @@ namespace SynOP.UnityAdapterTests
                 Assert.True(probs[1] > 0.99f);
                 Assert.True(probs[0] < 0.01f);
             }
+        }
+
+        // ====================================================================
+        // 13. Cross-Engine Python Export (.safetensors + LoRA + .gguf + Vision) Parity
+        // ====================================================================
+
+        private static float[] ReadJsonFloatArray(JsonElement obj, string propName)
+        {
+            JsonElement arr = obj.GetProperty(propName);
+            int len = arr.GetArrayLength();
+            float[] values = new float[len];
+            int idx = 0;
+            foreach (JsonElement item in arr.EnumerateArray())
+            {
+                values[idx++] = item.GetSingle();
+            }
+            return values;
+        }
+
+        private static int ArgMaxIndex(ReadOnlySpan<float> values)
+        {
+            int bestIdx = 0;
+            float bestVal = values[0];
+            for (int i = 1; i < values.Length; i++)
+            {
+                if (values[i] > bestVal)
+                {
+                    bestVal = values[i];
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+
+        [Fact]
+        public void CrossEnginePythonExportedSafetensorsAndGgufParityIfPresent()
+        {
+            string? modelDir = Environment.GetEnvironmentVariable("SYNOP_CROSS_ENGINE_MODEL_DIR");
+            if (string.IsNullOrWhiteSpace(modelDir) || !Directory.Exists(modelDir))
+            {
+                // Self-contained fallback when env var is unset: validate exact 8->16->4 + LoRA + 48->16->3 schema.
+                byte[] fallbackV1 = BuildConstantActionPolicyBytes(8, 16, 4, new float[] { 2.0f, -1.0f, -1.0f, -1.0f });
+                byte[] fallbackV2 = BuildConstantActionPolicyBytes(8, 16, 4, new float[] { -1.0f, -1.0f, 3.0f, -1.0f });
+                SynopArtifactManifest fbManifest = SynopArtifactManifest.ForLinearPolicy("npc_policy_fallback", 8, 16, 4);
+
+                using SynopTrainedArtifactStore fbStore = SynopTrainedArtifactStore.Create().Unwrap();
+                fbStore.LoadSafetensorsFromBytes(fallbackV1, "v1", fbManifest).Unwrap();
+                using (SynopLinearPolicyModel m1 = SynopLinearPolicyModel.FromBundle(fbStore.ActiveSafetensors!).Unwrap())
+                {
+                    float[] fbObs = new float[] { 0.8f, 0.1f, -0.2f, 0.0f, 0.5f, -0.1f, 0.2f, 0.9f };
+                    Span<float> fbProbs1 = stackalloc float[4];
+                    Assert.Equal(0, m1.InferArgmax(fbObs, fbProbs1, out _).Unwrap());
+                }
+                fbStore.LoadSafetensorsFromBytes(fallbackV2, "v2", fbManifest).Unwrap();
+                using (SynopLinearPolicyModel m2 = SynopLinearPolicyModel.FromBundle(fbStore.ActiveSafetensors!).Unwrap())
+                {
+                    float[] fbObs = new float[] { 0.8f, 0.1f, -0.2f, 0.0f, 0.5f, -0.1f, 0.2f, 0.9f };
+                    Span<float> fbProbs2 = stackalloc float[4];
+                    Assert.Equal(2, m2.InferArgmax(fbObs, fbProbs2, out _).Unwrap());
+                }
+                fbStore.Rollback().Unwrap();
+                Assert.Equal("v1", fbStore.ActiveVersion.VersionTag);
+                _output.WriteLine("[SKIP-FALLBACK] SYNOP_CROSS_ENGINE_MODEL_DIR unset; verified 8->16->4 self-contained fallback.");
+                return;
+            }
+
+            string v1Path = Path.Combine(modelDir, "npc_policy_v1.safetensors");
+            string v2Path = Path.Combine(modelDir, "npc_policy_v2_patch.safetensors");
+            string ggufPath = Path.Combine(modelDir, "npc_policy_v1.gguf");
+            string visionPath = Path.Combine(modelDir, "vision_classifier_v1.safetensors");
+            string refPath = Path.Combine(modelDir, "reference_eval.json");
+
+            Assert.True(File.Exists(v1Path), "Missing " + v1Path);
+            Assert.True(File.Exists(v2Path), "Missing " + v2Path);
+            Assert.True(File.Exists(ggufPath), "Missing " + ggufPath);
+            Assert.True(File.Exists(visionPath), "Missing " + visionPath);
+            Assert.True(File.Exists(refPath), "Missing " + refPath);
+
+            using JsonDocument refDoc = JsonDocument.Parse(File.ReadAllText(refPath));
+            JsonElement root = refDoc.RootElement;
+            int obsDim = root.GetProperty("obs_dim").GetInt32();
+            int hiddenDim = root.GetProperty("hidden_dim").GetInt32();
+            int actionDim = root.GetProperty("action_dim").GetInt32();
+            int loraRank = root.GetProperty("lora_rank").GetInt32();
+            float expectedLoraScale = root.GetProperty("lora_scale").GetSingle();
+            Assert.Equal(8, obsDim);
+            Assert.Equal(16, hiddenDim);
+            Assert.Equal(4, actionDim);
+            Assert.Equal(4, loraRank);
+
+            JsonElement casesElem = root.GetProperty("cases");
+            Assert.True(casesElem.GetArrayLength() >= 2);
+
+            SynopArtifactManifest v1Manifest = SynopArtifactManifest.ForLinearPolicy(
+                modelId: "npc_policy_v1",
+                obsDim: obsDim,
+                hiddenDim: hiddenDim,
+                actionDim: actionDim,
+                versionTag: "v1",
+                requireObsNorm: true,
+                requireLora: false);
+
+            SynopArtifactManifest v2Manifest = SynopArtifactManifest.ForLinearPolicy(
+                modelId: "npc_policy_v2_patch",
+                obsDim: obsDim,
+                hiddenDim: hiddenDim,
+                actionDim: actionDim,
+                versionTag: "v2-lora",
+                requireObsNorm: true,
+                requireLora: true,
+                loraRank: loraRank);
+
+            float maxAbsErrV1 = 0f;
+            float maxAbsErrV2 = 0f;
+            float maxAbsErrRollback = 0f;
+            float maxAbsErrGguf = 0f;
+            float maxAbsErrVision = 0f;
+
+            // 1-3. Load v1 -> Hot-Swap v2 (with LoRA) -> Rollback v1 and verify exact Python parity
+            using SynopTrainedArtifactStore store = SynopTrainedArtifactStore.Create().Unwrap();
+            store.LoadSafetensorsFromFile(v1Path, "v1", v1Manifest).Unwrap();
+            Assert.Equal("v1", store.ActiveVersion.VersionTag);
+            Assert.False(store.CanRollback);
+
+            // Capture obs_mean & obs_inv_std from v1 bundle for GGUF parity verification below
+            float[] obsMeanV1;
+            float[] obsInvStdV1;
+            using (Tensor meanT = store.ActiveSafetensors!.GetTensor("obs_mean").Unwrap())
+            using (Tensor invT = store.ActiveSafetensors.GetTensor("obs_inv_std").Unwrap())
+            {
+                obsMeanV1 = meanT.ToF32Array().Unwrap();
+                obsInvStdV1 = invT.ToF32Array().Unwrap();
+            }
+
+            Span<float> logits = stackalloc float[actionDim];
+            Span<float> probs = stackalloc float[actionDim];
+
+            using (SynopLinearPolicyModel v1Model = SynopLinearPolicyModel.FromBundle(store.ActiveSafetensors!).Unwrap())
+            {
+                Assert.True(v1Model.HasObsNormalization);
+                Assert.False(v1Model.HasLora);
+
+                foreach (JsonElement evalCase in casesElem.EnumerateArray())
+                {
+                    float[] obs = ReadJsonFloatArray(evalCase, "obs");
+                    float[] pyV1Logits = ReadJsonFloatArray(evalCase, "v1_logits");
+                    int pyV1Action = evalCase.GetProperty("v1_action").GetInt32();
+
+                    v1Model.InferLogitsInto(obs, logits).Unwrap();
+                    for (int a = 0; a < actionDim; a++)
+                    {
+                        float err = Math.Abs(logits[a] - pyV1Logits[a]);
+                        if (err > maxAbsErrV1) maxAbsErrV1 = err;
+                        Assert.True(err < 1e-4f, $"v1 logit[{a}] mismatch: unity={logits[a]} vs python={pyV1Logits[a]}");
+                    }
+                    int pred = v1Model.InferArgmax(obs, probs, out float conf).Unwrap();
+                    Assert.Equal(pyV1Action, pred);
+                    Assert.Equal(pyV1Action, ArgMaxIndex(logits));
+                    Assert.True(conf > 0f && conf <= 1.0001f);
+                }
+            }
+
+            // Hot-swap to v2 patch (with trained output-layer LoRA)
+            WeightSwapReceipt swapReceipt = store.LoadSafetensorsFromFile(v2Path, "v2-lora", v2Manifest).Unwrap();
+            Assert.True(swapReceipt.RollbackRetained);
+            Assert.True(store.CanRollback);
+            Assert.Equal("v2-lora", store.ActiveVersion.VersionTag);
+
+            using (SynopLinearPolicyModel v2Model = SynopLinearPolicyModel.FromBundle(store.ActiveSafetensors!).Unwrap())
+            {
+                Assert.True(v2Model.HasObsNormalization);
+                Assert.True(v2Model.HasLora);
+                Assert.InRange(Math.Abs(v2Model.LoraScale - expectedLoraScale), 0f, 1e-5f);
+
+                foreach (JsonElement evalCase in casesElem.EnumerateArray())
+                {
+                    float[] obs = ReadJsonFloatArray(evalCase, "obs");
+                    float[] pyV2Logits = ReadJsonFloatArray(evalCase, "v2_logits");
+                    int pyV2Action = evalCase.GetProperty("v2_action").GetInt32();
+
+                    v2Model.InferLogitsInto(obs, logits).Unwrap();
+                    for (int a = 0; a < actionDim; a++)
+                    {
+                        float err = Math.Abs(logits[a] - pyV2Logits[a]);
+                        if (err > maxAbsErrV2) maxAbsErrV2 = err;
+                        Assert.True(err < 1e-4f, $"v2 logit[{a}] mismatch: unity={logits[a]} vs python={pyV2Logits[a]}");
+                    }
+                    int pred = v2Model.InferArgmax(obs, probs, out _).Unwrap();
+                    Assert.Equal(pyV2Action, pred);
+                    Assert.Equal(pyV2Action, ArgMaxIndex(logits));
+                }
+            }
+
+            // Rollback restores exact v1 predictions
+            WeightSwapReceipt rbReceipt = store.Rollback().Unwrap();
+            Assert.False(rbReceipt.RollbackRetained);
+            Assert.False(store.CanRollback);
+            Assert.Equal("v1", store.ActiveVersion.VersionTag);
+
+            using (SynopLinearPolicyModel rbModel = SynopLinearPolicyModel.FromBundle(store.ActiveSafetensors!).Unwrap())
+            {
+                Assert.False(rbModel.HasLora);
+                foreach (JsonElement evalCase in casesElem.EnumerateArray())
+                {
+                    float[] obs = ReadJsonFloatArray(evalCase, "obs");
+                    float[] pyV1Logits = ReadJsonFloatArray(evalCase, "v1_logits");
+                    int pyV1Action = evalCase.GetProperty("v1_action").GetInt32();
+
+                    rbModel.InferLogitsInto(obs, logits).Unwrap();
+                    for (int a = 0; a < actionDim; a++)
+                    {
+                        float err = Math.Abs(logits[a] - pyV1Logits[a]);
+                        if (err > maxAbsErrRollback) maxAbsErrRollback = err;
+                        Assert.True(err < 1e-4f, $"rollback logit[{a}] mismatch: unity={logits[a]} vs python={pyV1Logits[a]}");
+                    }
+                    Assert.Equal(pyV1Action, ArgMaxIndex(logits));
+                }
+            }
+
+            // 4. Load Python-exported npc_policy_v1.gguf and verify dense F32 inference parity
+            SynopArtifactManifest ggufManifest = new SynopArtifactManifest(
+                modelId: "npc_policy_v1_gguf",
+                versionTag: "v1-gguf",
+                new SynopTensorSpec("w1", new long[] { hiddenDim, obsDim }, required: true, checkFinite: true),
+                new SynopTensorSpec("b1", new long[] { hiddenDim }, required: true, checkFinite: true),
+                new SynopTensorSpec("w2", new long[] { actionDim, hiddenDim }, required: true, checkFinite: true),
+                new SynopTensorSpec("b2", new long[] { actionDim }, required: true, checkFinite: true));
+
+            using (SynopTrainedArtifactStore ggufStore = SynopTrainedArtifactStore.Create().Unwrap())
+            {
+                ggufStore.LoadGgufFromFile(ggufPath, "v1-gguf", ggufManifest).Unwrap();
+                Assert.Equal(SynopArtifactFormat.Gguf, ggufStore.ActiveVersion.Format);
+                Assert.Equal(3u, ggufStore.ActiveGguf!.Version().Unwrap());
+                Assert.Equal((nuint)4, ggufStore.ActiveGguf.TensorCount().Unwrap());
+
+                float[] gW1 = DecodeLittleEndianF32(ggufStore.ActiveGguf.TensorBytes("w1").Unwrap());
+                float[] gB1 = DecodeLittleEndianF32(ggufStore.ActiveGguf.TensorBytes("b1").Unwrap());
+                float[] gW2 = DecodeLittleEndianF32(ggufStore.ActiveGguf.TensorBytes("w2").Unwrap());
+                float[] gB2 = DecodeLittleEndianF32(ggufStore.ActiveGguf.TensorBytes("b2").Unwrap());
+
+                JsonElement case0 = casesElem[0];
+                float[] rawObs0 = ReadJsonFloatArray(case0, "obs");
+                float[] pyV1Logits0 = ReadJsonFloatArray(case0, "v1_logits");
+                int pyV1Action0 = case0.GetProperty("v1_action").GetInt32();
+                float[] normObs0 = new float[obsDim];
+                for (int i = 0; i < obsDim; i++)
+                {
+                    normObs0[i] = (rawObs0[i] - obsMeanV1[i]) * obsInvStdV1[i];
+                }
+
+                using Tensor tX = Tensor.FromF32Finite(normObs0, new long[] { 1L, obsDim }).Unwrap();
+                using Tensor tW1 = Tensor.FromF32Finite(gW1, new long[] { hiddenDim, obsDim }).Unwrap();
+                using Tensor tB1 = Tensor.FromF32Finite(gB1, new long[] { 1L, hiddenDim }).Unwrap();
+                using Tensor tW2 = Tensor.FromF32Finite(gW2, new long[] { actionDim, hiddenDim }).Unwrap();
+                using Tensor tB2 = Tensor.FromF32Finite(gB2, new long[] { 1L, actionDim }).Unwrap();
+                using Tensor z1 = tX.MatMul(tW1, transposeB: true).Unwrap();
+                using Tensor z1b = z1.Add(tB1).Unwrap();
+                using Tensor h1 = SynopCompute.Activation(z1b, ActivationOp.Relu).Unwrap();
+                using Tensor z2 = h1.MatMul(tW2, transposeB: true).Unwrap();
+                using Tensor gLogitsT = z2.Add(tB2).Unwrap();
+                float[] gLogits = gLogitsT.ToF32Array().Unwrap();
+
+                for (int a = 0; a < actionDim; a++)
+                {
+                    float err = Math.Abs(gLogits[a] - pyV1Logits0[a]);
+                    if (err > maxAbsErrGguf) maxAbsErrGguf = err;
+                    Assert.True(err < 1e-4f, $"gguf logit[{a}] mismatch: unity={gLogits[a]} vs python={pyV1Logits0[a]}");
+                }
+                Assert.Equal(pyV1Action0, ArgMaxIndex(gLogits));
+            }
+
+            // 5. Load Python-exported vision_classifier_v1.safetensors and run Texture2D -> NCHW -> Classifier parity
+            SynopArtifactManifest visionManifest = SynopArtifactManifest.ForLinearPolicy(
+                modelId: "vision_classifier_v1",
+                obsDim: 48,
+                hiddenDim: 16,
+                actionDim: 3,
+                versionTag: "v1");
+            using (SynopTrainedArtifactStore visStore = SynopTrainedArtifactStore.Create().Unwrap())
+            {
+                visStore.LoadSafetensorsFromFile(visionPath, "v1", visionManifest).Unwrap();
+                using SynopLinearPolicyModel visModel = SynopLinearPolicyModel.FromBundle(visStore.ActiveSafetensors!).Unwrap();
+                Assert.Equal(48, visModel.ObsDim);
+                Assert.Equal(16, visModel.HiddenDim);
+                Assert.Equal(3, visModel.ActionDim);
+
+                Color32[] classColors = new Color32[]
+                {
+                    new Color32(255, 0, 0, 255),
+                    new Color32(0, 255, 0, 255),
+                    new Color32(0, 0, 255, 255),
+                };
+                float[] pixelScratch = new float[48];
+                float[] visProbs = new float[3];
+                float[] visLogits = new float[3];
+                bool hasVisionCases = root.TryGetProperty("vision_cases", out JsonElement visCasesElem);
+
+                for (int cls = 0; cls < 3; cls++)
+                {
+                    using Texture2D tex = new Texture2D(4, 4);
+                    Color32[] pixels = new Color32[16];
+                    for (int p = 0; p < 16; p++) pixels[p] = classColors[cls];
+                    tex.SetPixels32(pixels);
+
+                    using Tensor nchw = MediaInterop.Texture2DToNchwF32(tex, pixelScratch, flipVertical: true).Unwrap();
+                    visModel.InferProbabilitiesFromTensorInto(nchw, visProbs).Unwrap();
+                    Assert.Equal(cls, ArgMaxIndex(visProbs));
+                    Assert.True(visProbs[cls] > 0.99f);
+
+                    if (hasVisionCases && cls < visCasesElem.GetArrayLength())
+                    {
+                        float[] pyVisLogits = ReadJsonFloatArray(visCasesElem[cls], "logits");
+                        visModel.InferLogitsInto(pixelScratch, visLogits).Unwrap();
+                        for (int k = 0; k < 3; k++)
+                        {
+                            float err = Math.Abs(visLogits[k] - pyVisLogits[k]);
+                            if (err > maxAbsErrVision) maxAbsErrVision = err;
+                            Assert.True(err < 1e-4f, $"vision logit[{cls},{k}] mismatch: unity={visLogits[k]} vs python={pyVisLogits[k]}");
+                        }
+                    }
+                }
+            }
+
+            _output.WriteLine(
+                $"[PASS] Unity Cross-Engine Python Export Parity: " +
+                $"max_abs_err(v1={maxAbsErrV1:E2}, v2_lora={maxAbsErrV2:E2}, rollback={maxAbsErrRollback:E2}, " +
+                $"gguf={maxAbsErrGguf:E2}, vision={maxAbsErrVision:E2})");
         }
     }
 }

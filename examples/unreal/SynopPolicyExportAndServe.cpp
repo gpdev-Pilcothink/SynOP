@@ -8,11 +8,13 @@
  */
 
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -276,9 +278,411 @@ std::vector<uint8_t> ExportPolicyToSafetensorsBytes(
     return std::move(BytesRes.value());
 }
 
+// ============================================================================
+// Cross-Engine Python -> UE5 Verification Helpers (Zero External JSON Deps)
+// ============================================================================
+constexpr size_t kCrossObsDim = 8u;
+constexpr size_t kCrossHiddenDim = 16u;
+constexpr size_t kCrossActionDim = 4u;
+constexpr size_t kCrossLoraRank = 4u;
+constexpr size_t kCrossVisionObsDim = 48u;
+constexpr size_t kCrossVisionHiddenDim = 16u;
+constexpr size_t kCrossVisionNumClasses = 3u;
+
+struct FCrossEngineEvalCase
+{
+    std::array<float, kCrossObsDim> Obs{};
+    std::array<float, kCrossActionDim> V1Logits{};
+    std::array<float, kCrossActionDim> V2Logits{};
+    size_t V1Action{0u};
+    size_t V2Action{0u};
+};
+
+bool ReadFileBytesNoExcept(const std::string& Path, std::vector<uint8_t>& OutBytes) noexcept
+{
+    std::FILE* File = std::fopen(Path.c_str(), "rb");
+    if (File == nullptr)
+    {
+        return false;
+    }
+    if (std::fseek(File, 0, SEEK_END) != 0)
+    {
+        std::fclose(File);
+        return false;
+    }
+    const long FileSize = std::ftell(File);
+    if (FileSize <= 0 || std::fseek(File, 0, SEEK_SET) != 0)
+    {
+        std::fclose(File);
+        return false;
+    }
+    OutBytes.resize(static_cast<size_t>(FileSize));
+    const size_t ReadCount = std::fread(OutBytes.data(), 1u, OutBytes.size(), File);
+    std::fclose(File);
+    return ReadCount == OutBytes.size();
+}
+
+bool ParseJsonFloatArrayAfter(
+    const std::string& Json,
+    size_t SearchStart,
+    std::string_view Key,
+    float* OutValues,
+    size_t ExpectedCount,
+    size_t& OutEndPos
+) noexcept
+{
+    const size_t KeyPos = Json.find(Key, SearchStart);
+    if (KeyPos == std::string::npos)
+    {
+        return false;
+    }
+    const size_t OpenBracket = Json.find('[', KeyPos + Key.size());
+    if (OpenBracket == std::string::npos)
+    {
+        return false;
+    }
+    const char* Ptr = Json.c_str() + OpenBracket + 1u;
+    for (size_t Idx = 0u; Idx < ExpectedCount; ++Idx)
+    {
+        while (*Ptr != '\0' && (std::isspace(static_cast<unsigned char>(*Ptr)) || *Ptr == ','))
+        {
+            ++Ptr;
+        }
+        char* EndPtr = nullptr;
+        const double Val = std::strtod(Ptr, &EndPtr);
+        if (EndPtr == Ptr || !std::isfinite(Val))
+        {
+            return false;
+        }
+        OutValues[Idx] = static_cast<float>(Val);
+        Ptr = EndPtr;
+    }
+    const char* CloseBracket = std::strchr(Ptr, ']');
+    if (CloseBracket == nullptr)
+    {
+        return false;
+    }
+    OutEndPos = static_cast<size_t>(CloseBracket - Json.c_str()) + 1u;
+    return true;
+}
+
+bool ParseJsonUnsignedAfter(
+    const std::string& Json,
+    size_t SearchStart,
+    std::string_view Key,
+    size_t& OutValue,
+    size_t& OutEndPos
+) noexcept
+{
+    const size_t KeyPos = Json.find(Key, SearchStart);
+    if (KeyPos == std::string::npos)
+    {
+        return false;
+    }
+    const size_t ColonPos = Json.find(':', KeyPos + Key.size());
+    if (ColonPos == std::string::npos)
+    {
+        return false;
+    }
+    const char* Ptr = Json.c_str() + ColonPos + 1u;
+    while (*Ptr != '\0' && std::isspace(static_cast<unsigned char>(*Ptr)))
+    {
+        ++Ptr;
+    }
+    char* EndPtr = nullptr;
+    const unsigned long Parsed = std::strtoul(Ptr, &EndPtr, 10);
+    if (EndPtr == Ptr)
+    {
+        return false;
+    }
+    OutValue = static_cast<size_t>(Parsed);
+    OutEndPos = static_cast<size_t>(EndPtr - Json.c_str());
+    return true;
+}
+
+bool ParseReferenceEvalJson(
+    const std::string& JsonPath,
+    std::vector<FCrossEngineEvalCase>& OutCases
+) noexcept
+{
+    std::vector<uint8_t> RawBytes;
+    if (!ReadFileBytesNoExcept(JsonPath, RawBytes))
+    {
+        return false;
+    }
+    const std::string Json(reinterpret_cast<const char*>(RawBytes.data()), RawBytes.size());
+    const size_t CasesPos = Json.find("\"cases\"");
+    if (CasesPos == std::string::npos)
+    {
+        return false;
+    }
+
+    size_t Cursor = CasesPos;
+    OutCases.clear();
+    while (true)
+    {
+        FCrossEngineEvalCase EvalCase{};
+        size_t NextPos = Cursor;
+        if (!ParseJsonFloatArrayAfter(Json, Cursor, "\"obs\"", EvalCase.Obs.data(), kCrossObsDim, NextPos))
+        {
+            break;
+        }
+        if (!ParseJsonFloatArrayAfter(Json, NextPos, "\"v1_logits\"", EvalCase.V1Logits.data(), kCrossActionDim, NextPos))
+        {
+            return false;
+        }
+        if (!ParseJsonUnsignedAfter(Json, NextPos, "\"v1_action\"", EvalCase.V1Action, NextPos))
+        {
+            return false;
+        }
+        if (!ParseJsonFloatArrayAfter(Json, NextPos, "\"v2_logits\"", EvalCase.V2Logits.data(), kCrossActionDim, NextPos))
+        {
+            return false;
+        }
+        if (!ParseJsonUnsignedAfter(Json, NextPos, "\"v2_action\"", EvalCase.V2Action, NextPos))
+        {
+            return false;
+        }
+        OutCases.push_back(EvalCase);
+        Cursor = NextPos;
+    }
+    return !OutCases.empty();
+}
+
+void VerifyCrossEnginePythonExportedModels(std::string_view ModelDir)
+{
+    namespace ue = synop::unreal;
+    namespace cmp = synop::compute;
+
+    std::string BaseDir(ModelDir);
+    if (!BaseDir.empty() && BaseDir.back() == '/')
+    {
+        BaseDir.pop_back();
+    }
+
+    const std::string V1Path = BaseDir + "/npc_policy_v1.safetensors";
+    const std::string V2Path = BaseDir + "/npc_policy_v2_patch.safetensors";
+    const std::string GgufPath = BaseDir + "/npc_policy_v1.gguf";
+    const std::string VisionPath = BaseDir + "/vision_classifier_v1.safetensors";
+    const std::string RefJsonPath = BaseDir + "/reference_eval.json";
+
+    std::vector<FCrossEngineEvalCase> EvalCases;
+    const bool bHasReferenceJson = ParseReferenceEvalJson(RefJsonPath, EvalCases);
+    if (!bHasReferenceJson)
+    {
+        FCrossEngineEvalCase Fallback{};
+        Fallback.Obs = {0.8f, 0.1f, -0.2f, 0.0f, 0.5f, -0.1f, 0.2f, 0.9f};
+        EvalCases.push_back(Fallback);
+    }
+    REQUIRE(!EvalCases.empty());
+
+    // 1. Load Python-exported npc_policy_v1.safetensors with strict manifest validation
+    const ue::FSynopArtifactManifest V1Manifest = ue::FSynopLinearPolicyModel::BuildManifest(
+        kCrossObsDim, kCrossHiddenDim, kCrossActionDim,
+        /*bRequireObsNorm=*/true, /*bRequireLora=*/false,
+        "npc_policy_v1", "v1"
+    );
+    ue::FSynopLinearPolicyModel Policy;
+    REQUIRE(Policy.LoadFromFile(V1Path, &V1Manifest, "py-v1").has_value());
+    REQUIRE(Policy.IsLoaded());
+    REQUIRE(Policy.ObsDim() == kCrossObsDim && Policy.HiddenDim() == kCrossHiddenDim && Policy.ActionDim() == kCrossActionDim);
+    REQUIRE(Policy.HasObsNorm() && !Policy.HasLora());
+
+    double MaxAbsErrV1 = 0.0;
+    std::vector<size_t> ObservedV1Actions;
+    std::vector<std::array<float, kCrossActionDim>> ObservedV1Logits;
+    for (const FCrossEngineEvalCase& EvalCase : EvalCases)
+    {
+        const TArray<float> ObsArr(EvalCase.Obs.data(), static_cast<int32_t>(kCrossObsDim));
+        TArray<float> LogitsV1;
+        TArray<float> ProbsV1;
+        REQUIRE(Policy.InferLogits(TArrayView<const float>(ObsArr), LogitsV1).has_value());
+        REQUIRE(Policy.InferProbabilities(TArrayView<const float>(ObsArr), ProbsV1).has_value());
+        REQUIRE(LogitsV1.Num() == static_cast<int32_t>(kCrossActionDim));
+
+        double ProbSum = 0.0;
+        std::array<float, kCrossActionDim> Captured{};
+        for (size_t a = 0u; a < kCrossActionDim; ++a)
+        {
+            const float Val = LogitsV1[static_cast<int32_t>(a)];
+            REQUIRE(std::isfinite(Val));
+            Captured[a] = Val;
+            ProbSum += static_cast<double>(ProbsV1[static_cast<int32_t>(a)]);
+            if (bHasReferenceJson)
+            {
+                const double Err = std::fabs(static_cast<double>(Val) - static_cast<double>(EvalCase.V1Logits[a]));
+                if (Err > MaxAbsErrV1) MaxAbsErrV1 = Err;
+                REQUIRE_NEAR(Val, EvalCase.V1Logits[a], 1e-4);
+            }
+        }
+        REQUIRE_NEAR(ProbSum, 1.0, 1e-5);
+        const size_t PredAction = ArgMax(LogitsV1);
+        if (bHasReferenceJson)
+        {
+            REQUIRE(PredAction == EvalCase.V1Action);
+        }
+        ObservedV1Actions.push_back(PredAction);
+        ObservedV1Logits.push_back(Captured);
+    }
+
+    // 2. Zero-downtime hot-swap to Python-exported npc_policy_v2_patch.safetensors (with LoRA)
+    std::vector<uint8_t> V2Bytes;
+    REQUIRE(ReadFileBytesNoExcept(V2Path, V2Bytes));
+    const ue::FSynopArtifactManifest V2Manifest = ue::FSynopLinearPolicyModel::BuildManifest(
+        kCrossObsDim, kCrossHiddenDim, kCrossActionDim,
+        /*bRequireObsNorm=*/true, /*bRequireLora=*/true,
+        "npc_policy_v2_patch", "v2-lora"
+    );
+    auto SwapReceipt = Policy.HotSwapFromMemory(V2Bytes, &V2Manifest, "py-v2-lora");
+    REQUIRE(SwapReceipt.has_value());
+    REQUIRE(Policy.HasObsNorm() && Policy.HasLora());
+    REQUIRE(Policy.LoraRank() == kCrossLoraRank);
+    REQUIRE_NEAR(Policy.LoraScale(), 0.5f, 1e-5);
+    REQUIRE(Policy.CanRollback());
+
+    double MaxAbsErrV2 = 0.0;
+    std::vector<size_t> ObservedV2Actions;
+    for (const FCrossEngineEvalCase& EvalCase : EvalCases)
+    {
+        const TArray<float> ObsArr(EvalCase.Obs.data(), static_cast<int32_t>(kCrossObsDim));
+        TArray<float> LogitsV2;
+        REQUIRE(Policy.InferLogits(TArrayView<const float>(ObsArr), LogitsV2).has_value());
+        REQUIRE(LogitsV2.Num() == static_cast<int32_t>(kCrossActionDim));
+        for (size_t a = 0u; a < kCrossActionDim; ++a)
+        {
+            const float Val = LogitsV2[static_cast<int32_t>(a)];
+            REQUIRE(std::isfinite(Val));
+            if (bHasReferenceJson)
+            {
+                const double Err = std::fabs(static_cast<double>(Val) - static_cast<double>(EvalCase.V2Logits[a]));
+                if (Err > MaxAbsErrV2) MaxAbsErrV2 = Err;
+                REQUIRE_NEAR(Val, EvalCase.V2Logits[a], 1e-4);
+            }
+        }
+        const size_t PredAction = ArgMax(LogitsV2);
+        if (bHasReferenceJson)
+        {
+            REQUIRE(PredAction == EvalCase.V2Action);
+        }
+        ObservedV2Actions.push_back(PredAction);
+    }
+
+    // 3. Rollback restores exact v1 logits & action predictions
+    auto RollbackReceipt = Policy.Rollback();
+    REQUIRE(RollbackReceipt.has_value());
+    REQUIRE(!Policy.CanRollback());
+    REQUIRE(!Policy.HasLora());
+
+    for (size_t c = 0u; c < EvalCases.size(); ++c)
+    {
+        const TArray<float> ObsArr(EvalCases[c].Obs.data(), static_cast<int32_t>(kCrossObsDim));
+        TArray<float> LogitsRb;
+        REQUIRE(Policy.InferLogits(TArrayView<const float>(ObsArr), LogitsRb).has_value());
+        for (size_t a = 0u; a < kCrossActionDim; ++a)
+        {
+            REQUIRE_NEAR(LogitsRb[static_cast<int32_t>(a)], ObservedV1Logits[c][a], 1e-5);
+        }
+        REQUIRE(ArgMax(LogitsRb) == ObservedV1Actions[c]);
+    }
+
+    // 4. Load & validate Python-exported npc_policy_v1.gguf via FSynopTrainedArtifactStore
+    ue::FSynopArtifactManifest GgufManifest{};
+    GgufManifest.ModelName = "npc_policy_v1_gguf";
+    GgufManifest.VersionTag = "v1-gguf";
+    GgufManifest.AddTensor(ue::FSynopTensorSpec::Exact("w1", {static_cast<int64_t>(kCrossHiddenDim), static_cast<int64_t>(kCrossObsDim)}, true));
+    GgufManifest.AddTensor(ue::FSynopTensorSpec::Exact("b1", {static_cast<int64_t>(kCrossHiddenDim)}, true));
+    GgufManifest.AddTensor(ue::FSynopTensorSpec::Exact("w2", {static_cast<int64_t>(kCrossActionDim), static_cast<int64_t>(kCrossHiddenDim)}, true));
+    GgufManifest.AddTensor(ue::FSynopTensorSpec::Exact("b2", {static_cast<int64_t>(kCrossActionDim)}, true));
+
+    ue::FSynopTrainedArtifactStore GgufStore;
+    auto GgufSlot = GgufStore.LoadGgufFromFile(GgufPath, &GgufManifest, "py-v1-gguf");
+    REQUIRE(GgufSlot.has_value());
+    REQUIRE(GgufStore.HasGguf());
+    REQUIRE(GgufStore.ActiveGguf().version().value() == 3u);
+    REQUIRE(GgufStore.ActiveGguf().tensor_count().value() == 4u);
+
+    auto GgufW1 = ue::FSynopTrainedArtifactStore::ExtractGgufF32Tensor(GgufStore.ActiveGguf(), "w1");
+    auto GgufB1 = ue::FSynopTrainedArtifactStore::ExtractGgufF32Tensor(GgufStore.ActiveGguf(), "b1");
+    auto GgufW2 = ue::FSynopTrainedArtifactStore::ExtractGgufF32Tensor(GgufStore.ActiveGguf(), "w2");
+    auto GgufB2 = ue::FSynopTrainedArtifactStore::ExtractGgufF32Tensor(GgufStore.ActiveGguf(), "b2");
+    REQUIRE(GgufW1 && GgufB1 && GgufW2 && GgufB2);
+
+    // Run live inference from GGUF-extracted F32 tensors on case 0 and verify parity with v1 safetensors
+    auto ObsMeanRes = Policy.Store().ActiveSafetensors().get_tensor("obs_mean");
+    auto ObsInvRes = Policy.Store().ActiveSafetensors().get_tensor("obs_inv_std");
+    REQUIRE(ObsMeanRes && ObsInvRes);
+    const std::array<int64_t, 2> SingleObsDims = {1, static_cast<int64_t>(kCrossObsDim)};
+    auto RawObsTensor = synop::Tensor::from_f32_finite(EvalCases[0].Obs, SingleObsDims);
+    REQUIRE(RawObsTensor.has_value());
+    auto Centered = cmp::binary_broadcast(RawObsTensor.value(), ObsMeanRes.value(), cmp::BinaryOp::Sub);
+    REQUIRE(Centered.has_value());
+    auto Normed = cmp::binary_broadcast(Centered.value(), ObsInvRes.value(), cmp::BinaryOp::Mul);
+    REQUIRE(Normed.has_value());
+    auto H1 = Normed.value().matmul(GgufW1.value().as_tensor(), true);
+    REQUIRE(H1.has_value());
+    auto H1b = cmp::binary_broadcast(H1.value(), GgufB1.value().as_tensor(), cmp::BinaryOp::Add);
+    REQUIRE(H1b.has_value());
+    auto H1Act = cmp::activation(H1b.value(), cmp::ActivationOp::Relu);
+    REQUIRE(H1Act.has_value());
+    auto OutLin = H1Act.value().matmul(GgufW2.value().as_tensor(), true);
+    REQUIRE(OutLin.has_value());
+    auto GgufLogitsRes = cmp::binary_broadcast(OutLin.value(), GgufB2.value().as_tensor(), cmp::BinaryOp::Add);
+    REQUIRE(GgufLogitsRes.has_value());
+    auto GgufLogitsVec = GgufLogitsRes.value().to_vec_f32();
+    REQUIRE(GgufLogitsVec.has_value() && GgufLogitsVec.value().size() == kCrossActionDim);
+
+    double MaxAbsErrGguf = 0.0;
+    for (size_t a = 0u; a < kCrossActionDim; ++a)
+    {
+        const double Err = std::fabs(static_cast<double>(GgufLogitsVec.value()[a]) - static_cast<double>(ObservedV1Logits[0][a]));
+        if (Err > MaxAbsErrGguf) MaxAbsErrGguf = Err;
+        REQUIRE_NEAR(GgufLogitsVec.value()[a], ObservedV1Logits[0][a], 1e-4);
+    }
+
+    // 5. Load & verify vision_classifier_v1.safetensors if present in the same directory
+    std::vector<uint8_t> VisionBytes;
+    if (ReadFileBytesNoExcept(VisionPath, VisionBytes))
+    {
+        const ue::FSynopArtifactManifest VisionManifest = ue::FSynopLinearPolicyModel::BuildManifest(
+            kCrossVisionObsDim, kCrossVisionHiddenDim, kCrossVisionNumClasses,
+            /*bRequireObsNorm=*/false, /*bRequireLora=*/false,
+            "vision_classifier_v1", "v1"
+        );
+        ue::FSynopLinearPolicyModel VisionModel;
+        REQUIRE(VisionModel.LoadFromMemory(VisionBytes, &VisionManifest, "py-vision-v1").has_value());
+        for (size_t c = 0u; c < kCrossVisionNumClasses; ++c)
+        {
+            std::array<float, kCrossVisionObsDim> Nchw{};
+            for (size_t p = 0u; p < 16u; ++p)
+            {
+                Nchw[c * 16u + p] = 1.0f;
+            }
+            const TArray<float> ImgArr(Nchw.data(), static_cast<int32_t>(kCrossVisionObsDim));
+            TArray<float> Probs;
+            REQUIRE(VisionModel.InferProbabilities(TArrayView<const float>(ImgArr), Probs).has_value());
+            REQUIRE(Probs.Num() == static_cast<int32_t>(kCrossVisionNumClasses));
+            REQUIRE(ArgMax(Probs) == c);
+        }
+    }
+
+    std::printf(
+        "[PASS] UE5 Cross-Engine Python Export Parity (%zu cases, ref_json=%s): "
+        "case0 v1(action=%zu) -> v2_lora(action=%zu) -> rollback(action=%zu), "
+        "max_abs_err(v1=%.2e, v2=%.2e, gguf=%.2e)\n",
+        EvalCases.size(),
+        bHasReferenceJson ? "yes" : "fallback",
+        ObservedV1Actions[0],
+        ObservedV2Actions[0],
+        ObservedV1Actions[0],
+        MaxAbsErrV1,
+        MaxAbsErrV2,
+        MaxAbsErrGguf
+    );
+}
+
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
     namespace ue = synop::unreal;
 
@@ -438,5 +842,23 @@ int main()
         static_cast<unsigned long long>(SwapReceipt.value().active_gen),
         static_cast<unsigned long long>(RollbackReceipt.value().active_gen)
     );
+
+    const char* CrossModelDir = nullptr;
+    if (argc >= 2 && argv != nullptr && argv[1] != nullptr && argv[1][0] != '\0')
+    {
+        CrossModelDir = argv[1];
+    }
+    else
+    {
+        const char* EnvDir = std::getenv("SYNOP_CROSS_ENGINE_MODEL_DIR");
+        if (EnvDir != nullptr && EnvDir[0] != '\0')
+        {
+            CrossModelDir = EnvDir;
+        }
+    }
+    if (CrossModelDir != nullptr)
+    {
+        VerifyCrossEnginePythonExportedModels(CrossModelDir);
+    }
     return 0;
 }

@@ -1,6 +1,6 @@
 # SynOP Unity Examples — Real-Time Model Serving & Trained Artifact Distribution
 
-SynOP is designed for **offline training (Python / Rust) + zero-GC, IL2CPP-safe real-time serving inside Unity (2022.3 LTS / Unity 6)**. Rather than shipping heavy training graphs inside game builds, you export compact `.safetensors` or `.gguf` artifacts offline, distribute them via `TextAsset` (`.bytes`), `StreamingAssets`, or `Addressables`, validate them at load time, and serve them strictly within your frame budget.
+SynOP is designed for **offline training (Python [`examples/python/06_train_export_for_unreal_unity.py`](../python/06_train_export_for_unreal_unity.py) / Rust) + zero-GC, IL2CPP-safe real-time serving inside Unity (2022.3 LTS / Unity 6)**. Rather than shipping heavy training graphs inside game builds, you export compact `.safetensors` or `.gguf` artifacts offline, distribute them via `TextAsset` (`.bytes`), `StreamingAssets`, or `Addressables`, validate them at load time, and serve them strictly within your frame budget. See [Guide 11 — Unreal Engine 5 & Unity: Serving & Distribution](../../docs/guides/11-unreal-unity-serving-distribution.md) for the complete cross-engine workflow.
 
 ## One-Click Import via Unity Package Manager (UPM)
 

@@ -1080,7 +1080,7 @@ tbody tr:hover { background: var(--accent-soft); }
     <div class="hero-kicker">SYNOP COMPLETE REFERENCE HANDBOOK &middot; ENGLISH</div>
     <h1>SynOP Developer &amp; AI Documentation</h1>
     <p>Pure Rust-native multi-hardware (CPU / GPU / TPU / NPU) deep learning, serving, universal RL, calibrated System-1 decisions, deep diagnostics, and cross-framework central-hub transpilation — engineered for compile-time NULL / NaN / Inf elimination and 100% 7-language parity.</p>
-    <p><strong>22 Crates</strong> &middot; <strong>1,863 C99 FFI Symbols</strong> &middot; <strong>195 PODs</strong> &middot; <strong>31 Live RL Trainers</strong> &middot; <strong>7 Dialects</strong> &middot; <strong>63 Core Ops</strong> &middot; UTC 2026-12-26T11:51:33Z</p>
+    <p><strong>22 Crates</strong> &middot; <strong>1,863 C99 FFI Symbols</strong> &middot; <strong>195 PODs</strong> &middot; <strong>31 Live RL Trainers</strong> &middot; <strong>7 Dialects</strong> &middot; <strong>63 Core Ops</strong> &middot; UTC 2026-12-27T15:04:19Z</p>
   </header>
 
   <h2>Table of Contents</h2>
@@ -1093,7 +1093,8 @@ tbody tr:hover { background: var(--accent-soft); }
 <li><a href="#guide-07-synop-central-hub-transpiler">07. SynOP Central Hub Transpiler</a></li>
 <li><a href="#guide-08-polyglot-interop-and-engines">08. Polyglot Interop &amp; Engines</a></li>
 <li><a href="#guide-09-what-is-hal-and-hardware-abstraction">09. What Is HAL? Hardware Abstraction Layer</a></li>
-<li><a href="#guide-10-model-io-hf-acceleration-and-benchmarks">10. Model I/O (GGUF/Safetensors), HF Accelerate &amp; Benchmarks</a></li><li><a href="#appendix-crates">Appendix A — 22 Workspace Crates</a></li><li><a href="#appendix-pods">Appendix B — 195 Fixed-Layout FFI PODs</a></li></ol>
+<li><a href="#guide-10-model-io-hf-acceleration-and-benchmarks">10. Model I/O (GGUF/Safetensors), HF Accelerate &amp; Benchmarks</a></li>
+<li><a href="#guide-11-unreal-unity-serving-distribution">11. Unreal Engine 5 &amp; Unity: Serving &amp; Distribution</a></li><li><a href="#appendix-crates">Appendix A — 22 Workspace Crates</a></li><li><a href="#appendix-pods">Appendix B — 195 Fixed-Layout FFI PODs</a></li></ol>
 
   <section id="guide-01-getting-started" class="chapter"><h1 id="01-getting-started-multi-language-build-matrix">01 — Getting Started &amp; Multi-Language Build Matrix<a class="anchor" href="#01-getting-started-multi-language-build-matrix" aria-label="Link to section">#</a></h1>
 <div class="tldr-strip"><div class="tldr-cell"><div class="tldr-k">Goal</div><div class="tldr-v">Build, verify, and run SynOP across <strong>7 host languages</strong> (Rust, Python, TypeScript, C99/C++20, C#/Unity, Java 23/KMP, Go) plus UE5, Android, and iOS.</div></div><div class="tldr-cell"><div class="tldr-k">Order</div><div class="tldr-v">Architecture &amp; SSOT pipeline -&gt; Clone &amp; host-language build -&gt; First runnable program -&gt; Deep reference tables.</div></div><div class="tldr-cell"><div class="tldr-k">Guarantee</div><div class="tldr-v">One pure-Rust 22-crate engine, 63 SSOT core ops generated for 6 schema targets (consumed directly by Go via cgo), and shared compile-time numeric safety.</div></div></div>
@@ -4107,52 +4108,58 @@ auto slots  = synop::serve::recurrent_kv_effective_slots(synop::serve::Recurrent
 if (!logits || !mask || !dloop || !slots) {
     std::fprintf(stderr, &quot;SynOP error %u: %s\n&quot;, logits.error().code, logits.error().message);
 }</code></pre></div>
-<ul><li><strong>Lifecycle &amp; Errors</strong>: 8-byte move-only RAII handles (<code>synop::Tensor</code>, <code>synop::translate::OwnedCString</code>), <code>synop::Expected&lt;T&gt;</code> carrying a fixed 288B <code>synop::ErrorInfo</code>, and zero-byte compile-time <code>TypedTensor&lt;FiniteState | MaskSafeState | UnverifiedState&gt;</code> (<code>sizeof == 8</code>).</li><li><strong>Gotchas</strong>: Mark native C callbacks <code>noexcept</code> and return a <code>SynopStatus</code> code—never unwind C++ exceptions across <code>libsynop_ffi</code>.</li></ul></div><div class="tab-panel" data-panel="ue5"><p><strong>Transport</strong>: <code>unreal/Plugins/SynOP/</code> (UE 5.3+, C++20 <code>-fno-exceptions -fno-rtti</code>). All 4 plugin headers pass <code>cpp/tests/ue5_adapter_test.cpp</code> with all 15 invasive Unreal/Windows macros pre-defined (<code>check</code>, <code>verify</code>, <code>ensure</code>, <code>checkf</code>, <code>TEXT</code>, <code>PI</code>, <code>TRUE</code>, <code>FALSE</code>, <code>ERROR</code>, <code>near</code>, <code>far</code>, <code>small</code>, <code>interface</code>, <code>min</code>, <code>max</code>).</p>
-<div class="code-block"><div class="code-bar"><span class="code-lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-bash"># Validates SynOP.uplugin, builds synop-ffi (release), stages headers + synop_abi.h + native libs
+<ul><li><strong>Lifecycle &amp; Errors</strong>: 8-byte move-only RAII handles (<code>synop::Tensor</code>, <code>synop::translate::OwnedCString</code>), <code>synop::Expected&lt;T&gt;</code> carrying a fixed 288B <code>synop::ErrorInfo</code>, and zero-byte compile-time <code>TypedTensor&lt;FiniteState | MaskSafeState | UnverifiedState&gt;</code> (<code>sizeof == 8</code>).</li><li><strong>Gotchas</strong>: Mark native C callbacks <code>noexcept</code> and return a <code>SynopStatus</code> code—never unwind C++ exceptions across <code>libsynop_ffi</code>.</li></ul></div><div class="tab-panel" data-panel="ue5"><p><strong>Transport</strong>: <code>unreal/Plugins/SynOP/</code> (UE 5.3+, C++20 <code>-fno-exceptions -fno-rtti</code>). All plugin headers (<code>SynopModelDistribution.h</code>, <code>SynopServingRuntime.h</code>, <code>SynopModelServingComponent.h</code>, <code>SynopUnrealTypes.h</code>, <code>SynopUnrealMedia.h</code>, <code>SynopUnrealSpatial.h</code>, <code>SynopVecEnvBridge.h</code>, <code>SynopVecEnvComponent.h</code>) pass <code>cpp/tests/ue5_adapter_test.cpp</code> with all 15 invasive Unreal/Windows macros pre-defined (<code>check</code>, <code>verify</code>, <code>ensure</code>, <code>checkf</code>, <code>TEXT</code>, <code>PI</code>, <code>TRUE</code>, <code>FALSE</code>, <code>ERROR</code>, <code>near</code>, <code>far</code>, <code>small</code>, <code>interface</code>, <code>min</code>, <code>max</code>). <strong>Serving &amp; Distribution Guide</strong>: <a href="11-unreal-unity-serving-distribution.html">11 — Unreal Engine 5 &amp; Unity: Serving &amp; Distribution</a> · <strong>Offline Export Script</strong>: <a href="https://github.com/synop-rs/SynOP/blob/main/examples/python/06_train_export_for_unreal_unity.py" target="_blank" rel="noopener"><code>examples/python/06_train_export_for_unreal_unity.py</code></a> <strong>UE5 Examples (4)</strong>: <a href="https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopPolicyExportAndServe.cpp" target="_blank" rel="noopener"><code>SynopPolicyExportAndServe.cpp</code></a> · <a href="https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopQuantizedGgufServe.cpp" target="_blank" rel="noopener"><code>SynopQuantizedGgufServe.cpp</code></a> · <a href="https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopNpcDialogueActor.h" target="_blank" rel="noopener"><code>SynopNpcDialogueActor.h</code></a> · <a href="https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopCameraVisionComponent.h" target="_blank" rel="noopener"><code>SynopCameraVisionComponent.h</code></a></p>
+<div class="code-block"><div class="code-bar"><span class="code-lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-bash"># 1. Stage local UE5 plugin (builds synop-ffi, stages headers + synop_abi.h + native libs)
 CUDA_VISIBLE_DEVICES= ./scripts/pack_unreal_plugin.sh
-# Optional flags: --skip-rust | --debug</code></pre></div>
-<p><strong>Clean UHT Split</strong>: <code>SynopVecEnvBridge.h</code> provides pure C++20 <code>ISynopVecEnvHandler</code> / <code>FSynopVecEnvBridge</code> (synchronous on the game thread, zero hidden threads); <code>SynopVecEnvComponent.h</code> wraps it in a Blueprint-spawnable <code>UCLASS()</code>.</p>
-<div class="code-block"><div class="code-bar"><span class="code-lang">cpp</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-cpp">UCLASS(ClassGroup = (SynOP), meta = (BlueprintSpawnableComponent))
-class UMyAgentEnvComponent : public USynopVecEnvComponent {
-    GENERATED_BODY()
-public:
-    synop::Expected&lt;void&gt; OnResetEnv(size_t EnvIndex, std::optional&lt;uint64_t&gt; Seed, std::span&lt;float&gt; OutObs) noexcept override {
-        std::fill(OutObs.begin(), OutObs.end(), 0.0f);
-        return {};
+
+# 2. Build self-contained release archive SynOP-UE5-Plugin-v0.1.0-alpha.1.zip &amp; verify integrity
+CUDA_VISIBLE_DEVICES= python3 scripts/package_game_engines.py \
+  --native-lib Linux=target/release/libsynop_ffi.so --verify</code></pre></div>
+<p><strong>Real-Time Serving &amp; Distribution Layer</strong>: Train offline in Python/Rust, export unified <code>[Out, In]</code> <code>.safetensors</code> (v1 + v2 LoRA) or quantized <code>.gguf</code> weights, validate via <code>FSynopArtifactManifest</code> (<code>NaN</code>/<code>Inf</code> gate), and serve synchronously inside UE5 frame budgets via <code>USynopModelServingComponent</code> (<code>FSynopLinearPolicyModel</code> + <code>FSynopTrainedArtifactStore</code> hot-swap/rollback) and <code>FSynopNpcDialogueSession</code> (<code>PrefixRadixCache</code> + <code>MultiLoraBatchDispatcher</code> + <code>GrammarBitmaskFsm</code>).</p>
+<div class="code-block"><div class="code-bar"><span class="code-lang">cpp</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-cpp">#include &quot;SynopModelDistribution.h&quot;
+#include &quot;SynopModelServingComponent.h&quot;
+
+// Pure C++20 (-fno-exceptions -fno-rtti) load -&gt; serve -&gt; zero-downtime hot-swap -&gt; rollback
+const auto Manifest = synop::unreal::FSynopLinearPolicyModel::BuildManifest(
+    /*ObsDim=*/8, /*HiddenDim=*/32, /*ActionDim=*/4, /*bRequireObsNorm=*/true, /*bRequireLora=*/true);
+
+synop::unreal::FSynopLinearPolicyModel Policy;
+if (Policy.LoadFromMemory(TArrayView&lt;const uint8&gt;(PakBytesV1), &amp;Manifest, &quot;v1&quot;).has_value()) {
+    TArray&lt;float&gt; ActionOut;
+    (void)Policy.InferLogits(TArrayView&lt;const float&gt;(SensorObs), ActionOut);
+
+    // Rejects NaN/Inf or schema mismatch before touching active v1 weights:
+    if (Policy.HotSwapFromMemory(TArrayView&lt;const uint8&gt;(PatchBytesV2), &amp;Manifest, &quot;v2&quot;).has_value()) {
+        // Instant rollback if canary health check fails; otherwise CommitHotSwap()
+        (void)Policy.CommitHotSwap();
     }
-    synop::Expected&lt;synop::rl::EnvStepOutput&gt; OnStepEnv(size_t EnvIndex, std::span&lt;const float&gt; Action, std::span&lt;float&gt; OutObs) noexcept override {
-        return synop::rl::EnvStepOutput{/*reward=*/1.0f, /*terminated=*/false, /*truncated=*/false};
-    }
-};</code></pre></div>
-<ul><li><strong>Install</strong>: Copy <code>unreal/Plugins/SynOP/</code> (populated under <code>Source/ThirdParty/SynOPFFI/{Include/synop,GeneratedInclude/synop_abi.h,Lib}</code>) into <code>&lt;Project&gt;/Plugins/SynOP/</code>, enable <code>&quot;SynOP&quot;</code> in <code>.uproject</code>, and regenerate project files.</li><li><strong>Gotchas</strong>: Keep <code>*.generated.h</code> as the final <code>#include</code>; call <code>Bridge.Shutdown()</code> in <code>EndPlay()</code> before PIE teardown.</li></ul></div><div class="tab-panel" data-panel="cs"><p><strong>Transport</strong>: P/Invoke targeting <code>netstandard2.1</code> (C# 9.0, Unity 2021.3+ Mono &amp; IL2CPP AOT) and <code>net8.0</code> (<code>csharp/</code>, <code>unity/Packages/com.synop.runtime/</code>, <strong>0 NuGet runtime packages</strong>). <code>SynopNativeLib.LibName</code> switches to <code>[DllImport(&quot;__Internal&quot;)]</code> under <code>(UNITY_IOS || UNITY_TVOS || UNITY_VISIONOS || UNITY_WEBGL) &amp;&amp; !UNITY_EDITOR</code> (static <code>libsynop_ffi.a</code>) and <code>&quot;synop_ffi&quot;</code> elsewhere. <strong>Runnable Examples</strong>: <a href="https://github.com/synop-rs/SynOP/blob/main/examples/csharp/Program.cs" target="_blank" rel="noopener"><code>examples/csharp/Program.cs</code></a> · <a href="https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopTextureClassifier.cs" target="_blank" rel="noopener"><code>examples/unity/SynopTextureClassifier.cs</code></a></p>
+}</code></pre></div>
+<ul><li><strong>Clean UHT Split</strong>: Pure C++20 distribution/serving/env types (<code>SynopModelDistribution.h</code>, <code>SynopServingRuntime.h</code>, <code>SynopVecEnvBridge.h</code>) stay outside UHT; Blueprint-spawnable <code>UCLASS()</code> components (<code>USynopModelServingComponent</code>, <code>USynopVecEnvComponent</code>) keep <code>*.generated.h</code> strictly as the final <code>#include</code>.</li><li><strong>Install</strong>: Extract <code>SynOP-UE5-Plugin-v0.1.0-alpha.1.zip</code> (or copy <code>unreal/Plugins/SynOP/</code>) into <code>&lt;Project&gt;/Plugins/SynOP/</code>, enable <code>&quot;SynOP&quot;</code> in <code>.uproject</code>, add <code>&quot;SynOPRuntime&quot;</code> in <code>*.Build.cs</code>, and call <code>Shutdown()</code> in <code>EndPlay()</code> before PIE teardown.</li></ul></div><div class="tab-panel" data-panel="cs"><p><strong>Transport</strong>: P/Invoke targeting <code>netstandard2.1</code> (C# 9.0, Unity 2022.3 LTS / Unity 6 Mono &amp; IL2CPP AOT) and <code>net8.0</code> (<code>csharp/</code>, <code>unity/Packages/com.synop.runtime/</code>, <strong>0 NuGet runtime packages</strong>). <code>SynopNativeLib.LibName</code> switches to <code>[DllImport(&quot;__Internal&quot;)]</code> under <code>(UNITY_IOS || UNITY_TVOS || UNITY_VISIONOS || UNITY_WEBGL) &amp;&amp; !UNITY_EDITOR</code> (static <code>libsynop_ffi.a</code>) and <code>&quot;synop_ffi&quot;</code> elsewhere. <strong>Serving &amp; Distribution Guide</strong>: <a href="11-unreal-unity-serving-distribution.html">11 — Unreal Engine 5 &amp; Unity: Serving &amp; Distribution</a> · <strong>Offline Export Script</strong>: <a href="https://github.com/synop-rs/SynOP/blob/main/examples/python/06_train_export_for_unreal_unity.py" target="_blank" rel="noopener"><code>examples/python/06_train_export_for_unreal_unity.py</code></a> <strong>Unity Examples (5 + C# Quickstart)</strong>: <a href="https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopPolicyDistributionExample.cs" target="_blank" rel="noopener"><code>SynopPolicyDistributionExample.cs</code></a> · <a href="https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopNpcDialogueBehaviour.cs" target="_blank" rel="noopener"><code>SynopNpcDialogueBehaviour.cs</code></a> · <a href="https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopTextureClassifier.cs" target="_blank" rel="noopener"><code>SynopTextureClassifier.cs</code></a> · <a href="https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopAudioCommandTrigger.cs" target="_blank" rel="noopener"><code>SynopAudioCommandTrigger.cs</code></a> · <a href="https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopGgufQuantizedServeExample.cs" target="_blank" rel="noopener"><code>SynopGgufQuantizedServeExample.cs</code></a> · <a href="https://github.com/synop-rs/SynOP/blob/main/examples/csharp/Program.cs" target="_blank" rel="noopener"><code>examples/csharp/Program.cs</code></a></p>
 <div class="code-block"><div class="code-bar"><span class="code-lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-bash">CUDA_VISIBLE_DEVICES= cargo build -p synop-ffi --release
 CUDA_VISIBLE_DEVICES= dotnet test csharp/SynOP.sln -c Release
-LD_LIBRARY_PATH=$PWD/target/release CUDA_VISIBLE_DEVICES= dotnet run --project examples/csharp/SynopQuickstart.csproj -c Release
-# Unity UPM package staging (optional flags: --skip-rust | --skip-dotnet | --debug)
-CUDA_VISIBLE_DEVICES= ./scripts/pack_unity_upm.sh</code></pre></div>
+# Stage UPM package and build distributable com.synop.runtime-0.1.0-alpha.1.tgz (with Samples~/)
+CUDA_VISIBLE_DEVICES= ./scripts/pack_unity_upm.sh
+CUDA_VISIBLE_DEVICES= python3 scripts/package_game_engines.py \
+  --native-lib Linux=target/release/libsynop_ffi.so \
+  --managed-dll csharp/src/SynOP/bin/Release/netstandard2.1/SynOP.dll --verify</code></pre></div>
+<p><strong>Real-Time Serving &amp; Distribution Layer</strong>: <code>SynopModelDistribution.cs</code> (<code>SynopArtifactManifest</code>, <code>SynopTrainedArtifactStore</code>, <code>SynopLinearPolicyModel</code>), <code>SynopServingRuntime.cs</code> (<code>SynopInferenceBudget</code>, <code>SynopNpcDialogueSession</code>, <code>SynopPipelineServeBridge</code>), and <code>SynopModelServingBehaviour.cs</code> load the exact same <code>[Out, In]</code> <code>.safetensors</code> / <code>.gguf</code> artifact via <code>TextAsset</code> (<code>.bytes</code>), <code>StreamingAssets/</code>, or <code>Addressables</code> with 0B-GC <code>Span&lt;float&gt;</code> / <code>NativeArray&lt;float&gt;</code> inference and zero-downtime hot-swap/rollback.</p>
 <div class="code-block"><div class="code-bar"><span class="code-lang">csharp</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-csharp">using System;
-using SynOP.Core;
-using SynOP.Nn;
-using SynOP.Rl;
+using SynOP.Safety;
 using SynOP.Serve;
-using SynOP.Translate;
+using SynOP.Unity;
 
-using var fin = TypedTensorOps.FromF32Finite(
-    stackalloc float[] { 1.0f, 2.0f, 0.5f, 1.5f }, stackalloc long[] { 2, 2 }).Unwrap();
-using var mask = TypedTensorOps.CausalMaskF32(2).Unwrap();
-using var masked = TypedTensorOps.ApplyAdditiveMask(fin, mask).Unwrap();
-using var probs = masked.SoftmaxMaskSafe().Unwrap();
+// Attach SynopModelServingBehaviour (or use SynopTrainedArtifactStore + SynopLinearPolicyModel directly)
+SynopResult&lt;WeightSwapReceipt&gt; load = policyServer.LoadFromBytes(v1TextAsset.bytes, &quot;v1&quot;);
+if (load.IsOk)
+{
+    // 0B-GC FixedUpdate inference into pre-allocated buffers (Span&lt;float&gt; or NativeArray&lt;float&gt;)
+    policyServer.InferActionInto(obsScratch, actionScratch);
 
-float dloop = NnUtils.DLoopStageConfidence(stackalloc float[] { 0.92f, 0.88f, 0.95f }).Unwrap();
-nuint slots = ServeRuntime.RecurrentKvEffectiveSlots(RecurrentKvCacheMode.LastLoop, 4).Unwrap();
-var dec = ServeRuntime.ScoreDecisionCandidates(stackalloc double[] { 2.2, -0.3 }, 1.0).Unwrap();
-var gate = ServeRuntime.EvaluateEscalationGate(dec.Probabilities, 0.70, 0.15, 0.65).Unwrap();
-var dd = RlOps.DistillDepthStep(
-    stackalloc double[] { 0.6, 1.4, -0.2 }, stackalloc double[] { 0.5, 1.9, -0.4 },
-    studentDepth: 1, teacherDepth: 2, maxLoops: 4).Unwrap();
-string hub = SynopTranslationHub.TranslateSymbolThroughHubJson(&quot;pytorch&quot;, &quot;F.silu&quot;, &quot;jax_flax_linen&quot;).Unwrap();
-Console.WriteLine($&quot;dloop={dloop:F4} slots={slots} fastAccept={gate.FastAccepted} ddAccept={dd.Summary.SelfSpecAcceptProb:F3} hub={hub}&quot;);</code></pre></div>
-<ul><li><strong>Install &amp; Callbacks</strong>: Add <code>unity/Packages/com.synop.runtime/package.json</code> via Unity Package Manager (<strong>Add package from disk...</strong>). Static <code>[AOT.MonoPInvokeCallback(typeof(...))]</code> trampolines pin context via <code>GCHandle</code> (freed in <code>drop_fn</code>). For Unity <code>NativeArray&lt;float&gt;</code> zero-GC round-trips, use <code>SynopUnityExtensions.FromNativeArrayFinite</code>.</li><li><strong>Gotchas</strong>: Never pass instance lambdas as native function pointers under IL2CPP; keep Unity scripts in <code>Runtime/Unity/</code> (<code>SynOP.Unity.asmdef</code>) to avoid <code>.asmdef</code> collisions with <code>SynOP.dll</code>.</li></ul></div><div class="tab-panel" data-panel="java"><p><strong>Transport</strong>: JDK 23 Panama FFM (<code>jvm/synop-java</code>, <strong>0 runtime JAR dependencies</strong>) binding C99 symbols and <code>StructLayout</code>s directly via <code>java.lang.foreign.Linker</code>, <code>MethodHandle</code>, and <code>MemorySegment</code>—zero C JNI code. <strong>Runnable Example</strong>: <a href="https://github.com/synop-rs/SynOP/blob/main/examples/java/SynopQuickstart.java" target="_blank" rel="noopener"><code>examples/java/SynopQuickstart.java</code></a></p>
+    // Zero-downtime v2 DLC / Addressables hot-swap (NaN/shape mismatches rejected before cutover)
+    SynopResult&lt;WeightSwapReceipt&gt; swap = policyServer.HotSwapFromBytes(v2PatchBytes, &quot;v2&quot;);
+    if (swap.IsErr) policyServer.RollbackModel();
+}</code></pre></div>
+<ul><li><strong>Install &amp; Samples</strong>: In Unity Package Manager, click <strong><code>+</code> -&gt; Add package from tarball...</strong> on <code>com.synop.runtime-0.1.0-alpha.1.tgz</code> (or <strong>Add package from disk...</strong> on <code>unity/Packages/com.synop.runtime/package.json</code>) and import <strong><code>Samples~/ServingAndDistribution/</code></strong>.</li><li><strong>IL2CPP &amp; Zero-GC Gotchas</strong>: Never pass instance lambdas as native function pointers under IL2CPP (use static <code>[AOT.MonoPInvokeCallback]</code> trampolines with <code>GCHandle</code> freed in <code>drop_fn</code>); keep Unity scripts in <code>Runtime/Unity/</code> (<code>SynOP.Unity.asmdef</code>) to avoid <code>.asmdef</code> collisions with <code>SynOP.dll</code>; dispose serving handles in <code>OnDisable()</code>/<code>OnDestroy()</code>.</li></ul></div><div class="tab-panel" data-panel="java"><p><strong>Transport</strong>: JDK 23 Panama FFM (<code>jvm/synop-java</code>, <strong>0 runtime JAR dependencies</strong>) binding C99 symbols and <code>StructLayout</code>s directly via <code>java.lang.foreign.Linker</code>, <code>MethodHandle</code>, and <code>MemorySegment</code>—zero C JNI code. <strong>Runnable Example</strong>: <a href="https://github.com/synop-rs/SynOP/blob/main/examples/java/SynopQuickstart.java" target="_blank" rel="noopener"><code>examples/java/SynopQuickstart.java</code></a></p>
 <div class="code-block"><div class="code-bar"><span class="code-lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-bash">CUDA_VISIBLE_DEVICES= cargo build -p synop-ffi --release
 cd jvm &amp;&amp; CUDA_VISIBLE_DEVICES= ./gradlew :synop-java:test</code></pre></div>
 <div class="code-block"><div class="code-bar"><span class="code-lang">java</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-java">import rs.synop.core.TypedTensor;
@@ -4293,7 +4300,7 @@ func main() {
 <ul><li><strong>Lifecycle &amp; Errors</strong>: Every opaque native handle (<code>Tensor</code>, <code>FiniteTensor</code>, <code>MaskSafeTensor</code>, <code>DecodeGraphBucketRunner</code>) implements <code>io.Closer</code> (<code>Close() error</code>, idempotent and nil-safe) plus <code>runtime.SetFinalizer</code> / <code>runtime.KeepAlive</code> guards for deterministic <code>defer t.Close()</code> cleanup. Non-<code>SYNOP_OK</code> statuses pin the goroutine (<code>runtime.LockOSThread()</code>) across the FFI call and thread-local <code>synop_last_error_utf8</code> read, returning <code>*synop.Error</code> compatible with <code>errors.Is(err, synop.ErrNonFinite)</code>.</li><li><strong>Gotchas</strong>: Requires <code>CGO_ENABLED=1</code> and a C99 compiler; for release binaries outside <code>go test</code>, export <code>LD_LIBRARY_PATH=$PWD/target/release</code> (Linux) or <code>DYLD_LIBRARY_PATH=$PWD/target/release</code> (macOS).</li></ul></div></div>
 <hr />
 <h2 id="4-related-architecture-blueprints-concept-guides">4. Related Architecture Blueprints &amp; Concept Guides<a class="anchor" href="#4-related-architecture-blueprints-concept-guides" aria-label="Link to section">#</a></h2>
-<ul><li><a href="../architecture.html">11 — C# / Unity IL2CPP Interop Blueprint</a></li><li><a href="../architecture.html">12 — Java / Kotlin / Android / iOS Interop Blueprint</a></li><li><a href="../architecture.html">13 — Go 1.22+ cgo Interop Blueprint</a></li><li><a href="../concepts/calibrated-decisions-and-rlcd.html">Concept — Calibrated System-1 Decisions &amp; RLCD</a></li><li><a href="../concepts/looped-models-and-dloop-acceleration.html">Concept — Looped Models &amp; DLoop Acceleration</a></li><li><a href="../concepts/multimodal-looped-diffusion-and-physical-ai.html">Concept — Multimodal, Looped Diffusion, Intern-S2-Mobius &amp; Physical AI</a></li></ul>
+<ul><li><a href="11-unreal-unity-serving-distribution.html">11 — Unreal Engine 5 &amp; Unity: Serving &amp; Distribution</a></li><li><a href="../architecture.html">11 — C# / Unity IL2CPP Interop Blueprint</a></li><li><a href="../architecture.html">12 — Java / Kotlin / Android / iOS Interop Blueprint</a></li><li><a href="../architecture.html">13 — Go 1.22+ cgo Interop Blueprint</a></li><li><a href="../concepts/calibrated-decisions-and-rlcd.html">Concept — Calibrated System-1 Decisions &amp; RLCD</a></li><li><a href="../concepts/looped-models-and-dloop-acceleration.html">Concept — Looped Models &amp; DLoop Acceleration</a></li><li><a href="../concepts/multimodal-looped-diffusion-and-physical-ai.html">Concept — Multimodal, Looped Diffusion, Intern-S2-Mobius &amp; Physical AI</a></li></ul>
 <h3 id="6-domain-multimodal-looped-diffusion-physical-ai-polyglot-surface-15-symbols-8-fixed-layout-pods-7-language-parity">6-Domain Multimodal, Looped Diffusion &amp; Physical AI Polyglot Surface (15 Symbols · 8 Fixed-Layout PODs · 7-Language Parity)<a class="anchor" href="#6-domain-multimodal-looped-diffusion-physical-ai-polyglot-surface-15-symbols-8-fixed-layout-pods-7-language-parity" aria-label="Link to section">#</a></h3>
 <p>All 15 cross-domain primitives are exposed in <code>libsynop_ffi</code> (<code>synop_c_compute.h</code>, <code>synop_c_nn.h</code>, <code>synop_c_rl.h</code>) with <strong>100% native wrapper parity across all 7 host languages</strong> (Rust, Python zero-NumPy, TypeScript Node-API v9, C99/C++20, C#/.NET 8, Java 23 Panama FFM, and Go 1.22+ cgo):</p>
 <div class="table-wrap"><table><thead><tr><th>Domain</th><th>Canonical Symbols (<code>synop_*</code> C99 ABI)</th><th>7-Language Wrapper Modules</th></tr></thead><tbody><tr><td><strong>Video &amp; Diffusion Attn (L1)</strong></td><td><code>radial_spatiotemporal_attn</code>, <code>svg2_semantic_block_sparse_attn</code>, <code>sage_smooth_quant_attn</code></td><td><code>synop_compute</code> · <code>synop.compute</code> · <code>compute.*</code> · <code>synop::compute</code> · <code>SynopCompute</code> · <code>Compute</code> · <code>synop.*</code></td></tr><tr><td><strong>Streaming ASR TDT (L1)</strong></td><td><code>tdt_transducer_forward_loss</code>, <code>tdt_greedy_decode</code></td><td><code>synop_compute</code> · <code>synop.compute</code> · <code>compute.*</code> · <code>synop::compute</code> · <code>SynopCompute</code> · <code>Compute</code> · <code>synop.*</code></td></tr><tr><td><strong>Robotics FAST DCT Codec (L1)</strong></td><td><code>fast_dct_action_encode</code>, <code>fast_dct_action_decode</code></td><td><code>synop_compute</code> · <code>synop.compute</code> · <code>compute.*</code> · <code>synop::compute</code> · <code>SynopCompute</code> · <code>Compute</code> · <code>synop.*</code></td></tr><tr><td><strong>RTC &amp; Looped Video (L3)</strong></td><td><code>rtc_blend_prefix_inpaint</code>, <code>latent_cycle_shift_frames</code></td><td><code>synop_nn</code> · <code>synop.nn</code> · <code>nn.*</code> · <code>synop::nn</code> · <code>NnUtils</code> · <code>Nn</code> · <code>synop.*</code></td></tr><tr><td><strong>Flow Distillation (L6 <code>distill::</code>)</strong></td><td><code>mean_flow_step</code> (<code>SynopMeanFlowResult</code> 64B), <code>shortcut_scfm_step</code> (<code>SynopShortcutScfmResult</code> 48B)</td><td><code>synop_framework::distill</code> · <code>synop.distill</code> · <code>framework.*</code> · <code>synop::rl</code> · <code>RlOps</code> · <code>Rl</code> · <code>synop.*</code></td></tr><tr><td><strong>Multimodal &amp; Robotics RL (L6 <code>rl::</code>)</strong></td><td><code>grpo_guard_regulated_ratio</code> (<code>40B</code>/<code>32B</code>), <code>negative_wer_reward</code>, <code>reinflow_step_loss</code> (<code>56B</code>/<code>64B</code>), <code>fql_step</code> (<code>40B</code>/<code>64B</code>)</td><td><code>synop_framework::rl</code> · <code>synop.rl</code> · <code>rl.*</code> · <code>synop::rl</code> · <code>RlOps</code> · <code>Rl</code> · <code>synop.*</code></td></tr></tbody></table></div>
@@ -4682,6 +4689,440 @@ for batch in loader:
 <p>Core <code>SynOP</code> provides <strong>orthogonal, model-agnostic serving primitives</strong> (<code>FlashAttention</code>, <code>PagedAttention</code>, <code>AttentionSink</code>, <code>PagedAttentionSink</code> × <code>F32</code>, <code>INT8</code>, <code>FP8_E4M3FN</code>, <code>TurboQuant 2/3/4-bit ± 1-bit QJL</code>). Model-specific serving engines live <strong>outside</strong> the core library (e.g., <code>../SynOP-Serve/</code>). Full JSON/MD report: <code>benchmarks/results/hw/serving_composable_matrix.md</code>.</p>
 <div class="table-wrap"><table><thead><tr><th>Prompt Len</th><th>Combination (<code>mode+codec</code>)</th><th>Active KV</th><th>Comp vs BF16</th><th>Step-10 Cos / Match</th><th>Prefill (tok/s)</th><th>Decode (tok/s)</th></tr></thead><tbody><tr><td><code>30</code></td><td><code>flash+f32</code></td><td><code>3,392.0 KB</code></td><td><code>0.50×</code></td><td><code>0.99998</code> · <strong>24/24</strong></td><td><code>556.5</code></td><td><code>33.8</code></td></tr><tr><td><code>30</code></td><td><code>flash+tq3_qjl</code></td><td><code>390.9 KB</code></td><td><strong><code>4.34×</code></strong></td><td><code>0.98616</code> · <strong>24/24</strong></td><td><strong><code>591.6</code></strong></td><td><code>36.0</code></td></tr><tr><td><code>30</code></td><td><code>paged+f32</code></td><td><code>3,392.0 KB</code></td><td><code>0.50×</code></td><td><code>0.99998</code> · <strong>24/24</strong></td><td><code>562.0</code></td><td><code>30.0</code></td></tr><tr><td><code>30</code></td><td><code>paged+int8</code></td><td><code>861.2 KB</code></td><td><code>1.97×</code></td><td><code>0.99982</code> · <strong>24/24</strong></td><td><code>553.1</code></td><td><code>32.9</code></td></tr><tr><td><code>30</code></td><td><code>paged+fp8_e4m3</code></td><td><code>861.2 KB</code></td><td><code>1.97×</code></td><td><code>0.99972</code> · <strong>24/24</strong></td><td><code>553.5</code></td><td><code>26.4</code></td></tr><tr><td><code>30</code></td><td><code>paged+tq3_fast</code></td><td><code>331.2 KB</code></td><td><strong><code>5.12×</code></strong></td><td><code>0.98389</code> · <strong>24/24</strong></td><td><code>557.8</code></td><td><strong><code>36.5</code></strong></td></tr><tr><td><code>30</code></td><td><code>paged+tq3_qjl</code></td><td><code>390.9 KB</code></td><td><strong><code>4.34×</code></strong></td><td><code>0.98961</code> · <strong>24/24</strong></td><td><code>559.2</code></td><td><code>36.4</code></td></tr><tr><td><code>30</code></td><td><code>paged+tq4_qjl</code></td><td><code>496.9 KB</code></td><td><strong><code>3.41×</code></strong></td><td><code>0.99776</code> · <strong>24/24</strong></td><td><code>554.0</code></td><td><code>36.4</code></td></tr><tr><td><code>30</code></td><td><code>sink+tq3_qjl</code> (4 FP32 sinks)</td><td><code>617.4 KB</code></td><td><strong><code>2.75×</code></strong></td><td><code>0.99065</code> · <strong>24/24</strong></td><td><code>559.5</code></td><td><code>35.2</code></td></tr><tr><td><code>30</code></td><td><code>paged_sink+tq3_qjl</code></td><td><code>390.9 KB</code></td><td><strong><code>4.34×</code></strong></td><td><code>0.98961</code> · <strong>24/24</strong></td><td><code>559.1</code></td><td><code>36.4</code></td></tr><tr><td><code>2,048</code></td><td><code>paged+f32</code></td><td><code>128.94 MiB</code></td><td><code>0.50×</code></td><td>—</td><td><code>674.1</code></td><td><code>12.0</code></td></tr><tr><td><code>2,048</code></td><td><code>paged+fp8_e4m3</code></td><td><code>32.74 MiB</code></td><td><code>1.97×</code></td><td>—</td><td><code>672.3</code></td><td><code>6.2</code></td></tr><tr><td><code>2,048</code></td><td><code>paged+tq3_fast</code></td><td><code>12.59 MiB</code></td><td><strong><code>5.12×</code></strong></td><td>—</td><td><code>672.8</code></td><td><code>33.1</code></td></tr><tr><td><code>2,048</code></td><td><code>paged_sink+tq3_qjl</code></td><td><code>14.86 MiB</code></td><td><strong><code>4.34×</code></strong></td><td>—</td><td><strong><code>1,016.5</code></strong></td><td><strong><code>36.5</code></strong></td></tr><tr><td><code>2,048</code></td><td><code>sink+tq3_qjl</code> (4 FP32 + 256 Win)</td><td><strong><code>2.09 MiB</code></strong></td><td><strong><code>30.79×</code></strong></td><td>—</td><td><code>674.8</code></td><td><code>32.0</code></td></tr></tbody></table></div>
 <ul><li><strong>Official HF <code>transformers 5.27.1</code> Baseline (<code>cuda:1</code>, BF16)</strong>: <code>17.2 tok/s</code> (<code>prefill cos = 0.999834</code>, exact Top-1 match).</li><li><strong>Batched-2 1-Step MTP Speculative Decode</strong>: <code>lossless=True</code>, <strong><code>83.3%</code> acceptance (<code>10/12</code>)</strong>, <code>21.6 tok/s</code>.</li><li><strong>2-bit Note</strong>: <code>paged+tq2_qjl</code> delivered <code>5.95×</code> compression and <code>36.3 tok/s</code> (<code>cos=0.95527</code>, <code>2/24</code> greedy token divergence on the test prompt); all 3-bit and 4-bit modes matched <strong><code>24/24</code></strong>.</li></ul></section>
+<section id="guide-11-unreal-unity-serving-distribution" class="chapter"><h1 id="11-unreal-engine-5-unity-serving-model-distribution">11 — Unreal Engine 5 &amp; Unity: Serving &amp; Model Distribution<a class="anchor" href="#11-unreal-engine-5-unity-serving-model-distribution" aria-label="Link to section">#</a></h1>
+<div class="tldr-strip"><div class="tldr-cell"><div class="tldr-k">Goal</div><div class="tldr-v">Train policies, classifiers, and NPC models offline in Python (<code>synop-rs</code>) or Rust, export one unified <code>[Out, In]</code> <code>.safetensors</code> (v1 + v2 LoRA hot-swap) or quantized <code>.gguf</code> artifact, and serve it in real time inside <strong>Unreal Engine 5.3+</strong> and <strong>Unity 2022.3 LTS / Unity 6</strong> with deterministic frame budgets and zero-downtime rollback.</div></div><div class="tldr-cell"><div class="tldr-k">Order</div><div class="tldr-v">Export offline (<code>06_train_export_for_unreal_unity.py</code>) -&gt; verify the cross-engine <code>[Out, In]</code> schema &amp; <code>FiniteState</code> gate -&gt; integrate UE5 (<code>SynOP-UE5-Plugin-v0.1.0-alpha.1.zip</code>) or Unity (<code>com.synop.runtime-0.1.0-alpha.1.tgz</code>) -&gt; run the 9 engine examples -&gt; package with <code>scripts/package_game_engines.py</code>.</div></div><div class="tldr-cell"><div class="tldr-k">Guarantee</div><div class="tldr-v">0 in-engine training frameworks, 0 external NuGet/C++ deps, <code>-fno-exceptions -fno-rtti</code> UE5 C++20, 0B-GC Unity <code>Span&lt;T&gt;</code> / <code>NativeArray&lt;T&gt;</code> hot loops, IL2CPP AOT <code>__Internal</code> static-link safety, and atomic <code>WeightHotSwapCoordinator</code> rollback on NaN/Inf or schema mismatch.</div></div></div>
+<blockquote class="callout"><p><strong>Design Philosophy</strong>: Game engines do <strong>not</strong> need an embedded training framework. Keep training, distillation, and quantization offline in Python (<code>synop-rs</code>) or Rust, ship compact verified <code>.safetensors</code> or <code>.gguf</code> weight bundles alongside game content or live-ops patches, and execute deterministic inference strictly within 60 FPS (16.6 ms) or 120 FPS (8.3 ms) frame budgets.</p></blockquote>
+<h2 id="1-end-to-end-offline-to-engine-serving-topology">1. End-to-End Offline-to-Engine Serving Topology<a class="anchor" href="#1-end-to-end-offline-to-engine-serving-topology" aria-label="Link to section">#</a></h2>
+<p>One offline export produces identical weight binaries consumed directly by both Unreal Engine 5 (<code>SynopModelDistribution.h</code>) and Unity (<code>SynopModelDistribution.cs</code>) over the same zero-dependency <code>libsynop_ffi</code> native core.</p>
+<figure class="diagram-card"><svg class="synop-diagram" viewBox="0 0 1602.0 658.5" width="1602" height="658" role="img" aria-label="SynOP architecture diagram" xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <marker id="synop-arrow-end-1" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="dg-arrow-head" />
+  </marker>
+  <marker id="synop-arrow-start-1" viewBox="0 0 10 10" refX="1.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M 10 1.2 L 1 5 L 10 8.8 z" class="dg-arrow-head" />
+  </marker>
+</defs>
+  <g class="dg-subgraph">
+    <rect x="636.1" y="10.0" width="329.8" height="249.0" rx="11" />
+    <text x="647.1" y="26.0">Stage 1: Offline Training &amp; Export (Python / Rust)</text>
+  </g>
+  <g class="dg-subgraph">
+    <rect x="448.5" y="147.5" width="705.0" height="368.0" rx="11" />
+    <text x="459.5" y="163.5">Stage 2: Content Distribution &amp; Manifest Gate</text>
+  </g>
+  <g class="dg-subgraph">
+    <rect x="22.0" y="422.5" width="1558.0" height="212.0" rx="11" />
+    <text x="33.0" y="438.5">Stage 3: Real-Time In-Engine Serving</text>
+  </g>
+  <path d="M 801.0 109.5 C 801.0 140.2, 801.0 142.8, 801.0 173.5" class="dg-edge" marker-end="url(#synop-arrow-end-1)" />
+  <path d="M 801.0 247.0 C 801.0 277.7, 606.0 280.3, 606.0 311.0" class="dg-edge" marker-end="url(#synop-arrow-end-1)" />
+  <path d="M 606.0 384.5 C 606.0 415.2, 801.0 417.8, 801.0 448.5" class="dg-edge" marker-end="url(#synop-arrow-end-1)" />
+  <path d="M 801.0 247.0 C 801.0 277.7, 959.5 280.3, 959.5 311.0" class="dg-edge" marker-end="url(#synop-arrow-end-1)" />
+  <path d="M 959.5 384.5 C 959.5 415.2, 801.0 417.8, 801.0 448.5" class="dg-edge" marker-end="url(#synop-arrow-end-1)" />
+  <path d="M 801.0 503.5 C 801.0 534.2, 216.0 536.8, 216.0 567.5" class="dg-edge" marker-end="url(#synop-arrow-end-1)" />
+  <path d="M 801.0 503.5 C 801.0 534.2, 606.0 536.8, 606.0 567.5" class="dg-edge" marker-end="url(#synop-arrow-end-1)" />
+  <path d="M 801.0 503.5 C 801.0 534.2, 996.0 536.8, 996.0 567.5" class="dg-edge" marker-end="url(#synop-arrow-end-1)" />
+  <path d="M 801.0 503.5 C 801.0 534.2, 1386.0 536.8, 1386.0 567.5" class="dg-edge" marker-end="url(#synop-arrow-end-1)" />
+  <g class="dg-node">
+    <rect x="657.5" y="36.0" width="287.0" height="73.5" rx="9" class="dg-box" />
+    <rect x="658.5" y="37.0" width="285.0" height="3" rx="1.5" class="dg-bar-copper" />
+    <text x="801.0" y="58.2" text-anchor="middle" class="dg-title">Train / Distill / Quantize</text>
+    <text x="801.0" y="76.8" text-anchor="middle" class="dg-sub">Python (synop-rs) or Rust</text>
+    <text x="801.0" y="95.2" text-anchor="middle" class="dg-sub">06_train_export_for_unreal_unity.py</text>
+  </g>
+  <g class="dg-node">
+    <rect x="650.1" y="173.5" width="301.8" height="73.5" rx="9" class="dg-box" />
+    <rect x="651.1" y="174.5" width="299.8" height="3" rx="1.5" class="dg-bar-teal" />
+    <text x="801.0" y="195.8" text-anchor="middle" class="dg-title">Unified Single-Artifact Export</text>
+    <text x="801.0" y="214.2" text-anchor="middle" class="dg-sub">.safetensors [Out, In] (v1 + v2 LoRA)</text>
+    <text x="801.0" y="232.8" text-anchor="middle" class="dg-sub">or Quantized .gguf v3</text>
+  </g>
+  <g class="dg-node">
+    <rect x="462.5" y="311.0" width="287.0" height="73.5" rx="9" class="dg-box" />
+    <rect x="463.5" y="312.0" width="285.0" height="3" rx="1.5" class="dg-bar-teal" />
+    <text x="606.0" y="333.2" text-anchor="middle" class="dg-title">Unreal Engine 5.3+</text>
+    <text x="606.0" y="351.8" text-anchor="middle" class="dg-sub">Content/Models/ (UFS Pak or NonUFS)</text>
+    <text x="606.0" y="370.2" text-anchor="middle" class="dg-sub">SynOP-UE5-Plugin-v0.1.0-alpha.1.zip</text>
+  </g>
+  <g class="dg-node">
+    <rect x="779.5" y="311.0" width="360.0" height="73.5" rx="9" class="dg-box" />
+    <rect x="780.5" y="312.0" width="358.0" height="3" rx="1.5" class="dg-bar-teal" />
+    <text x="959.5" y="333.2" text-anchor="middle" class="dg-title">Unity 2022.3 LTS / Unity 6</text>
+    <text x="959.5" y="351.8" text-anchor="middle" class="dg-sub">TextAsset (.bytes) / StreamingAssets / Addressables</text>
+    <text x="959.5" y="370.2" text-anchor="middle" class="dg-sub">com.synop.runtime-0.1.0-alpha.1.tgz</text>
+  </g>
+  <g class="dg-node">
+    <rect x="631.6" y="448.5" width="338.8" height="55.0" rx="9" class="dg-box-safe" />
+    <rect x="632.6" y="449.5" width="336.8" height="3" rx="1.5" class="dg-bar-teal" />
+    <text x="801.0" y="470.8" text-anchor="middle" class="dg-title">Manifest + Shape + FiniteState Gate</text>
+    <text x="801.0" y="489.2" text-anchor="middle" class="dg-sub">Reject Missing Keys, Shape Drift &amp; NaN/Inf</text>
+  </g>
+  <g class="dg-node">
+    <rect x="36.0" y="567.5" width="360.0" height="55.0" rx="9" class="dg-box" />
+    <rect x="37.0" y="568.5" width="358.0" height="3" rx="1.5" class="dg-bar-copper" />
+    <text x="216.0" y="589.8" text-anchor="middle" class="dg-title">Policy Tick (0B Frame Alloc)</text>
+    <text x="216.0" y="608.2" text-anchor="middle" class="dg-sub">USynopModelServingComponent / SynopModelServingBehaviour</text>
+  </g>
+  <g class="dg-node">
+    <rect x="426.0" y="567.5" width="360.0" height="55.0" rx="9" class="dg-box" />
+    <rect x="427.0" y="568.5" width="358.0" height="3" rx="1.5" class="dg-bar-copper" />
+    <text x="606.0" y="589.8" text-anchor="middle" class="dg-title">NPC Dialogue (Frame-Sliced)</text>
+    <text x="606.0" y="608.2" text-anchor="middle" class="dg-sub">PrefixRadixCache + Multi-LoRA + GrammarBitmaskFsm</text>
+  </g>
+  <g class="dg-node">
+    <rect x="816.0" y="567.5" width="360.0" height="55.0" rx="9" class="dg-box" />
+    <rect x="817.0" y="568.5" width="358.0" height="3" rx="1.5" class="dg-bar-copper" />
+    <text x="996.0" y="589.8" text-anchor="middle" class="dg-title">Vision &amp; Audio Serving</text>
+    <text x="996.0" y="608.2" text-anchor="middle" class="dg-sub">BGRA8 / Texture2D NCHW · AudioClip / Submix PCM</text>
+  </g>
+  <g class="dg-node">
+    <rect x="1206.0" y="567.5" width="360.0" height="55.0" rx="9" class="dg-box-safe" />
+    <rect x="1207.0" y="568.5" width="358.0" height="3" rx="1.5" class="dg-bar-teal" />
+    <text x="1386.0" y="589.8" text-anchor="middle" class="dg-title">Zero-Downtime Hot-Swap &amp; Rollback</text>
+    <text x="1386.0" y="608.2" text-anchor="middle" class="dg-sub">WeightHotSwapCoordinator (push / commit / rollback)</text>
+  </g>
+</svg></figure>
+<div class="decision-grid"><div class="decision-card"><span class="decision-tag">SINGLE ARTIFACT</span><div class="decision-title">Identical <code>[Out, In]</code> Contract Across Engines</div><div class="decision-body"><p>Both <code>FSynopLinearPolicyModel</code> (UE5 C++20) and <code>SynopLinearPolicyModel</code> (Unity C#) use PyTorch <code>nn.Linear</code> / Rust <code>[Out, In]</code> weight orientation (<code>x @ W^T + b</code>). Export once in Python or Rust and drop the exact same <code>.safetensors</code> file into both UE5 and Unity with zero transposition.</p></div></div><div class="decision-card"><span class="decision-tag">FRAME-SAFE</span><div class="decision-title">Zero-Exception UE5 &amp; Zero-GC Unity Hot Loops</div><div class="decision-body"><p>UE5 headers compile with <code>-fno-exceptions -fno-rtti</code> under full Unreal/Windows macro isolation (<code>THIRD_PARTY_INCLUDES_START</code> + 15 <code>#pragma push_macro</code> guards). Unity hot loops use <code>readonly struct SynopResult&lt;T&gt;</code>, <code>Span&lt;float&gt;</code>, and <code>NativeArray&lt;float&gt;</code> with 0B per-frame heap allocation.</p></div></div><div class="decision-card"><span class="decision-tag">ATOMIC CUTOVER</span><div class="decision-title"><code>WeightHotSwapCoordinator</code> + <code>FiniteState</code> Gate</div><div class="decision-body"><p>Candidate <code>.safetensors</code> or LoRA patches are parsed, schema-checked, and IEEE-754 finite-verified (<code>SYNOP_ERR_NON_FINITE</code>) before touching the live slot. Previous weights stay retained for instant one-call rollback until <code>CommitHotSwap()</code> / <code>CommitActiveModel()</code>.</p></div></div></div>
+<hr />
+<h2 id="2-cross-engine-out-in-tensor-schema-validation-contract">2. Cross-Engine <code>[Out, In]</code> Tensor Schema &amp; Validation Contract<a class="anchor" href="#2-cross-engine-out-in-tensor-schema-validation-contract" aria-label="Link to section">#</a></h2>
+<p>Both UE5 (<code>FSynopArtifactManifest</code> + <code>FSynopLinearPolicyModel</code>) and Unity (<code>SynopArtifactManifest.ForLinearPolicy</code> + <code>SynopLinearPolicyModel</code>) enforce the exact same <code>.safetensors</code> v1 key and shape contract:</p>
+<div class="table-wrap"><table><thead><tr><th>Tensor Key</th><th>Unified Shape (<code>[Out, In]</code>)</th><th>DType</th><th>Required</th><th>Mathematical Semantics</th></tr></thead><tbody><tr><td><code>w1</code></td><td><code>[HiddenDim, ObsDim]</code></td><td><code>F32</code> / <code>BF16</code></td><td><strong>Yes</strong></td><td>Hidden projection <span class="math">$h = \sigma(x_{\text{norm}} W_1^\top + b_1)$</span></td></tr><tr><td><code>b1</code></td><td><code>[HiddenDim]</code> (or <code>[1, HiddenDim]</code>)</td><td><code>F32</code> / <code>BF16</code></td><td><strong>Yes</strong></td><td>Hidden layer bias</td></tr><tr><td><code>w2</code></td><td><code>[ActionDim, HiddenDim]</code></td><td><code>F32</code> / <code>BF16</code></td><td><strong>Yes</strong></td><td>Output head <span class="math">$y_{\text{base}} = h W_2^\top + b_2$</span></td></tr><tr><td><code>b2</code></td><td><code>[ActionDim]</code> (or <code>[1, ActionDim]</code>)</td><td><code>F32</code> / <code>BF16</code></td><td><strong>Yes</strong></td><td>Output head bias</td></tr><tr><td><code>obs_mean</code></td><td><code>[ObsDim]</code></td><td><code>F32</code></td><td>Optional</td><td>Input observation mean <span class="math">$\mu$</span> (must be paired with <code>obs_inv_std</code>)</td></tr><tr><td><code>obs_inv_std</code></td><td><code>[ObsDim]</code></td><td><code>F32</code></td><td>Optional</td><td>Input inverse std <span class="math">$\sigma^{-1}$</span>: <span class="math">$x_{\text{norm}} = (x - \mu) \odot \sigma^{-1}$</span></td></tr><tr><td><code>lora_a</code></td><td><code>[LoraRank, HiddenDim]</code> (or <code>[LoraRank, ObsDim]</code>)</td><td><code>F32</code> / <code>BF16</code></td><td>Optional</td><td>Low-rank adapter down-projection <span class="math">$A$</span> (paired with <code>lora_b</code>)</td></tr><tr><td><code>lora_b</code></td><td><code>[ActionDim, LoraRank]</code></td><td><code>F32</code> / <code>BF16</code></td><td>Optional</td><td>Low-rank adapter up-projection <span class="math">$B$</span>: <span class="math">$y = y_{\text{base}} + \alpha (h A^\top) B^\top$</span></td></tr><tr><td><code>lora_scale</code></td><td><code>[1]</code></td><td><code>F32</code></td><td>Optional</td><td>Scalar adapter strength <span class="math">$\alpha$</span> (defaults to <code>1.0</code> when omitted)</td></tr></tbody></table></div>
+<p>Include lightweight string metadata under <code>&quot;__metadata__&quot;</code> (<code>model_id</code>, <code>version</code>, <code>activation</code>, <code>lora_scale</code>, <code>obs_dim</code>, <code>hidden_dim</code>, <code>action_dim</code>) so game clients can inspect artifact compatibility before staging a hot-swap.</p>
+<h3 id="three-stage-distribution-validation-gate">Three-Stage Distribution Validation Gate<a class="anchor" href="#three-stage-distribution-validation-gate" aria-label="Link to section">#</a></h3>
+<p>Before promoting any disk, Pak, <code>TextAsset</code>, or remote <code>Addressables</code> payload into the active serving slot, both engines run three checks automatically:</p>
+<ol><li><strong>Schema &amp; Shape Check</strong>: Confirm required keys (<code>w1</code>, <code>b1</code>, <code>w2</code>, <code>b2</code>), compatible <code>[Out, In]</code> matrix dimensions (<code>w1.shape == [HiddenDim, ObsDim]</code>, <code>w2.shape == [ActionDim, HiddenDim]</code>), pair completeness for <code>obs_mean</code>/<code>obs_inv_std</code>, and pair completeness + rank alignment for <code>lora_a</code>/<code>lora_b</code>.</li><li><strong><code>FiniteState</code> Numeric Proof</strong>: Verify every tensor contains zero <code>NaN</code> or <code>+/-Inf</code> values via <code>synop::Tensor::assert_finite</code> (UE5) or <code>Tensor.AssertFinite()</code> (Unity). Corrupt downloads or unstable exports fail cleanly with <code>SYNOP_ERR_NON_FINITE</code>.</li><li><strong>Immutable Staging Before Cutover</strong>: Construct and validate the full candidate model before touching the active serving weights or incrementing the <code>WeightHotSwapCoordinator</code> generation.</li></ol>
+<hr />
+<h2 id="3-complete-playbooks-python-export---ue5---unity">3. Complete Playbooks: Python Export -&gt; UE5 -&gt; Unity<a class="anchor" href="#3-complete-playbooks-python-export---ue5---unity" aria-label="Link to section">#</a></h2>
+<p>Select a tab below for runnable commands, complete integration code, and every included example for Python offline export, Unreal Engine 5.3+, and Unity 2022.3 LTS / Unity 6.</p>
+<div class="tabs-container" data-tab-group="engine"><div class="tabs-bar"><button class="tab-btn active" data-tab="python" type="button">Python (Offline Train &amp; Export)</button><button class="tab-btn" data-tab="ue5" type="button">Unreal Engine 5.3+</button><button class="tab-btn" data-tab="unity" type="button">Unity 2022.3 LTS / Unity 6</button></div><div class="tab-panel active" data-panel="python"><p><strong>Runnable Script</strong>: <a href="https://github.com/synop-rs/SynOP/blob/main/examples/python/06_train_export_for_unreal_unity.py" target="_blank" rel="noopener"><code>examples/python/06_train_export_for_unreal_unity.py</code></a> — trains real 2-layer MLP steering policies and a 4×4 RGB vision classifier offline in zero-dependency Python (<code>synop-rs</code>, 0 NumPy / 0 PyTorch, Rust <code>Tape</code> autograd + <code>optim.AdamW</code> + <code>synop.analysis_engine(non_finite=&quot;reject&quot;)</code>), verifies every tensor is finite, and exports 5 ready-to-serve artifacts into <code>--out-dir</code> (<code>target/game-engine-models</code> by default):</p>
+<ul><li><strong><code>npc_policy_v1.safetensors</code></strong>: Base 2-layer steering MLP (<code>w1: [16, 8]</code>, <code>w2: [4, 16]</code>) + <code>obs_mean</code> / <code>obs_inv_std</code></li><li><strong><code>npc_policy_v2_patch.safetensors</code></strong>: Fine-tuned v2 weights + output-layer LoRA (<code>lora_a: [4, 16]</code>, <code>lora_b: [4, 4]</code>, <code>lora_scale: [1] = 0.5</code>) for live hot-swap</li><li><strong><code>npc_policy_v1.gguf</code></strong>: GGUF v3 dense F32 archive (<code>w1</code>, <code>b1</code>, <code>w2</code>, <code>b2</code>) with <code>synop.*</code> metadata via <code>synop.io.GgufWriter</code></li><li><strong><code>vision_classifier_v1.safetensors</code></strong>: 3-class 4×4 RGB NCHW classifier (<code>obs_dim=48</code>, <code>hidden_dim=16</code>, <code>action_dim=3</code>) for UE5 <code>USynopCameraVisionComponent</code> &amp; Unity <code>SynopTextureClassifier</code></li><li><strong><code>reference_eval.json</code></strong>: Deterministic reference observations, logits, and argmax for Python ↔ UE5 C++20 ↔ Unity C# bit-parity verification</li></ul>
+<div class="code-block"><div class="code-bar"><span class="code-lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-bash"># Run offline training + unified export for BOTH Unreal Engine 5 and Unity (0 NumPy / 0 PyTorch)
+CUDA_VISIBLE_DEVICES= .venv/bin/python examples/python/06_train_export_for_unreal_unity.py \
+  --out-dir target/game-engine-models</code></pre></div>
+<h3 id="export-unified-safetensors-v1-base-v2-lora-hot-swap-gguf">Export Unified <code>.safetensors</code> (v1 Base + v2 LoRA Hot-Swap) &amp; <code>.gguf</code><a class="anchor" href="#export-unified-safetensors-v1-base-v2-lora-hot-swap-gguf" aria-label="Link to section">#</a></h3>
+<div class="code-block"><div class="code-bar"><span class="code-lang">python</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-python">import synop
+from synop import compute, io
+
+# Unified [Out, In] layout — drops identically into BOTH UE5 and Unity (zero transposition).
+obs_dim, hidden_dim, action_dim, lora_rank = 8, 32, 4, 4
+
+def export_policy_safetensors(path: str, version: str, lora_scale: float = 0.0) -&gt; None:
+    tensors = {
+        &quot;w1&quot;: synop.Tensor.from_list([0.02] * (hidden_dim * obs_dim), [hidden_dim, obs_dim]),
+        &quot;b1&quot;: synop.Tensor.from_list([0.0] * hidden_dim, [hidden_dim]),
+        &quot;w2&quot;: synop.Tensor.from_list([0.02] * (action_dim * hidden_dim), [action_dim, hidden_dim]),
+        &quot;b2&quot;: synop.Tensor.from_list([0.0] * action_dim, [action_dim]),
+        &quot;obs_mean&quot;: synop.Tensor.from_list([0.0] * obs_dim, [obs_dim]),
+        &quot;obs_inv_std&quot;: synop.Tensor.from_list([1.0] * obs_dim, [obs_dim]),
+    }
+    if lora_scale &gt; 0.0:
+        tensors[&quot;lora_a&quot;] = synop.Tensor.from_list([0.01] * (lora_rank * hidden_dim), [lora_rank, hidden_dim])
+        tensors[&quot;lora_b&quot;] = synop.Tensor.from_list([0.05] * (action_dim * lora_rank), [action_dim, lora_rank])
+        tensors[&quot;lora_scale&quot;] = synop.Tensor.from_list([lora_scale], [1])
+
+    # Hard finite gate: reject NaN/Inf before shipping to UE5 or Unity clients.
+    for name, tensor in tensors.items():
+        compute.assert_finite(tensor, name)
+
+    metadata = {
+        &quot;model_id&quot;: &quot;npc_locomotion_policy&quot;,
+        &quot;version&quot;: version,
+        &quot;activation&quot;: &quot;relu&quot;,
+        &quot;lora_scale&quot;: str(lora_scale),
+        &quot;obs_dim&quot;: str(obs_dim),
+        &quot;hidden_dim&quot;: str(hidden_dim),
+        &quot;action_dim&quot;: str(action_dim),
+    }
+    io.save_safetensors(path, tensors, metadata)
+
+# 1. Ship v1 base artifact + v2 LoRA hot-swap patch (identical file for UE5 Content/Models &amp; Unity .bytes)
+export_policy_safetensors(&quot;dist/npc_policy_v1.safetensors&quot;, version=&quot;1.0.0&quot;, lora_scale=0.0)
+export_policy_safetensors(&quot;dist/npc_policy_v2_lora.safetensors&quot;, version=&quot;2.0.0&quot;, lora_scale=0.75)
+
+# 2. Export compact GGUF v3 projection head (in_features multiple of 256 for Q4_K / 32 for Q8_0)
+writer = io.GgufWriter()
+writer.add_meta_str(&quot;general.architecture&quot;, &quot;synop-npc-head&quot;)
+writer.add_meta_str(&quot;general.name&quot;, &quot;npc-intent-classifier&quot;)
+writer.add_meta_u32(&quot;synop.in_features&quot;, 256)
+writer.add_meta_u32(&quot;synop.out_features&quot;, 4)
+writer.add_meta_bool(&quot;synop.finite_verified&quot;, True)
+
+head_w = synop.Tensor.from_list([0.01] * (4 * 256), [4, 256])
+head_b = synop.Tensor.from_list([0.1, -0.1, 0.2, 0.0], [4])
+compute.assert_finite(head_w, &quot;head.proj.weight&quot;)
+compute.assert_finite(head_b, &quot;head.proj.bias&quot;)
+writer.add_dense_tensor(&quot;head.proj.weight&quot;, head_w)
+writer.add_dense_tensor(&quot;head.proj.bias&quot;, head_b)
+writer.save(&quot;dist/npc_head_v1.gguf&quot;)</code></pre></div>
+<h3 id="exporting-directly-from-pure-rust-synop-io-synop-compute">Exporting Directly from Pure Rust (<code>synop-io</code> + <code>synop-compute</code>)<a class="anchor" href="#exporting-directly-from-pure-rust-synop-io-synop-compute" aria-label="Link to section">#</a></h3>
+<div class="code-block"><div class="code-bar"><span class="code-lang">rust</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-rust">use std::fs;
+use synop_compute::{ComputeContext, DenseTensor, Finite, TypedTensor};
+use synop_io::serialize_safetensors_with_metadata;
+
+pub fn export_policy_safetensors(path: &amp;str) -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let ctx = ComputeContext::cpu(4)?;
+    let w1 = TypedTensor::&lt;Finite&gt;::from_f32_slice(&amp;ctx, &amp;[32, 8], &amp;vec![0.02; 32 * 8])?;
+    let b1 = TypedTensor::&lt;Finite&gt;::from_f32_slice(&amp;ctx, &amp;[32], &amp;vec![0.0; 32])?;
+    let w2 = TypedTensor::&lt;Finite&gt;::from_f32_slice(&amp;ctx, &amp;[4, 32], &amp;vec![0.02; 4 * 32])?;
+    let b2 = TypedTensor::&lt;Finite&gt;::from_f32_slice(&amp;ctx, &amp;[4], &amp;vec![0.0; 4])?;
+
+    let entries: Vec&lt;(&amp;str, &amp;DenseTensor)&gt; = vec![
+        (&quot;w1&quot;, w1.as_dense()), (&quot;b1&quot;, b1.as_dense()),
+        (&quot;w2&quot;, w2.as_dense()), (&quot;b2&quot;, b2.as_dense()),
+    ];
+    let meta = [(&quot;model_id&quot;, &quot;npc_locomotion_policy&quot;), (&quot;version&quot;, &quot;1.0.0&quot;), (&quot;activation&quot;, &quot;relu&quot;)];
+    let bytes = serialize_safetensors_with_metadata(&amp;entries, &amp;meta, &amp;ctx)?;
+    fs::write(path, bytes)?;
+    Ok(())
+}</code></pre></div></div><div class="tab-panel" data-panel="ue5"><p><strong>Release Archive</strong>: <code>SynOP-UE5-Plugin-v0.1.0-alpha.1.zip</code> (built via <code>scripts/package_game_engines.py</code> — self-contained <code>SynOP/</code> plugin with bundled <code>cpp/include/synop/</code>, <code>generated/include/synop_abi.h</code>, <code>unreal/README.md</code>, <code>LICENSE</code>, and platform <code>libsynop_ffi</code>). <strong>Plugin Guide</strong>: <a href="https://github.com/synop-rs/SynOP/blob/main/unreal/README.md" target="_blank" rel="noopener"><code>unreal/README.md</code></a> · <strong>Examples Directory</strong>: <a href="https://github.com/synop-rs/SynOP/blob/main/examples/unreal/README.md" target="_blank" rel="noopener"><code>examples/unreal/</code></a></p>
+<h3 id="core-ue5-serving-distribution-headers-sourcesynopruntimepublic">Core UE5 Serving &amp; Distribution Headers (<code>Source/SynOPRuntime/Public/</code>)<a class="anchor" href="#core-ue5-serving-distribution-headers-sourcesynopruntimepublic" aria-label="Link to section">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>Header</th><th>Primary Types</th><th>Responsibility</th></tr></thead><tbody><tr><td><code>SynopModelDistribution.h</code></td><td><code>FSynopTensorSpec</code>, <code>FSynopArtifactManifest</code>, <code>FSynopTrainedArtifactStore</code>, <code>FSynopLinearPolicyModel</code></td><td>Load <code>.safetensors</code> / <code>.gguf</code> from disk or Pak <code>TArrayView&lt;const uint8&gt;</code>, enforce <code>[Out, In]</code> shapes &amp; <code>FiniteState</code> (<code>NaN</code>/<code>Inf</code> rejection), execute <code>InferLogits</code> / <code>InferProbabilities</code>, and coordinate hot-swap / rollback via <code>WeightHotSwapCoordinator</code>.</td></tr><tr><td><code>SynopServingRuntime.h</code></td><td><code>FSynopNpcDialogueSession</code>, <code>FSynopPipelineServeBridge</code></td><td>Pure C++20 (<code>-fno-exceptions -fno-rtti</code>) NPC streaming dialogue (<code>PrefixRadixCache</code>, <code>PagedKvPool</code>, <code>MultiLoraBatchDispatcher</code>, <code>GrammarBitmaskFsm</code>, <code>StatelessTokenSampler</code>, <code>StopCriteriaEvaluator</code>, <code>ByteVocabDetokenizer</code>) and named multi-paradigm routes (<code>Autoregressive</code>, <code>Encoder</code>, <code>RealtimeControl</code>, <code>WorldRollout</code>).</td></tr><tr><td><code>SynopModelServingComponent.h</code></td><td><code>USynopModelServingComponent</code></td><td>Blueprint-spawnable <code>UCLASS()</code> component exposing <code>ModelAssetPath</code>, <code>ObsDim</code>, <code>ActionDim</code>, <code>LoadModelFromMemory</code>, <code>HotSwapModelFromMemory</code>, <code>RollbackLastModel</code>, <code>InferAction</code>, <code>InferActionProbabilities</code>, and safe <code>EndPlay()</code> teardown (<code>*.generated.h</code> strictly last).</td></tr><tr><td><code>SynopUnrealMedia.h</code> &amp; <code>SynopUnrealTypes.h</code></td><td><code>Bgra8PixelsToNchwF32</code>, <code>InterleavedPcmToMonoTensorF32</code>, <code>FromTArrayViewFinite</code></td><td>Zero-exception bridges between UE5 <code>TArray&lt;FColor&gt;</code> (<code>PF_B8G8R8A8</code>), audio PCM, <code>TArrayView&lt;const float&gt;</code>, and <code>TypedTensor&lt;FiniteState&gt;</code>.</td></tr></tbody></table></div>
+<h3 id="drop-in-ue5-serving-hot-swap-npc-streaming-code--fno-exceptions--fno-rtti">Drop-In UE5 Serving, Hot-Swap &amp; NPC Streaming Code (<code>-fno-exceptions -fno-rtti</code>)<a class="anchor" href="#drop-in-ue5-serving-hot-swap-npc-streaming-code--fno-exceptions--fno-rtti" aria-label="Link to section">#</a></h3>
+<div class="code-block"><div class="code-bar"><span class="code-lang">cpp</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-cpp">#include &quot;SynopModelDistribution.h&quot;
+#include &quot;SynopServingRuntime.h&quot;
+#include &quot;SynopModelServingComponent.h&quot;
+
+// 1. Load v1 policy from cooked Pak memory (FFileHelper::LoadFileToArray -&gt; TArray&lt;uint8&gt;)
+const auto Manifest = synop::unreal::FSynopLinearPolicyModel::BuildManifest(
+    /*ObsDim=*/8, /*HiddenDim=*/32, /*ActionDim=*/4,
+    /*bRequireObsNorm=*/true, /*bRequireLora=*/false, &quot;npc_locomotion_policy&quot;, &quot;v1&quot;);
+
+synop::unreal::FSynopLinearPolicyModel Policy;
+if (Policy.LoadFromMemory(TArrayView&lt;const uint8&gt;(PakBytesV1), &amp;Manifest, &quot;v1&quot;).has_value()) {
+    TArray&lt;float&gt; ActionProbs;
+    if (Policy.InferProbabilities(TArrayView&lt;const float&gt;(SensorObs), ActionProbs).has_value()) {
+        // Apply finite action probabilities directly inside TickComponent
+    }
+
+    // 2. Zero-downtime v2 LoRA hot-swap: corrupt/NaN payloads fail without touching v1
+    if (auto Swap = Policy.HotSwapFromMemory(TArrayView&lt;const uint8&gt;(PatchBytesV2), &amp;Manifest, &quot;v2&quot;)) {
+        const bool bCanaryHealthy = RunPolicyHealthCheck(Policy);
+        if (bCanaryHealthy) {
+            (void)Policy.CommitHotSwap();
+        } else {
+            (void)Policy.Rollback(); // Instant cutover back to retained v1 weights
+        }
+    }
+}
+
+// 3. Frame-budgeted NPC dialogue with shared PrefixRadixCache + GrammarBitmaskFsm
+synop::unreal::FSynopNpcDialogueConfig Cfg{};
+Cfg.VocabSize = 8u;
+Cfg.PageSizeTokens = 4u;
+Cfg.PersonaLoraId = 101u;
+Cfg.AllowedGrammarTokens = {0u, 1u, 2u, 3u, 4u, 5u}; // Constrain strictly to JSON command tokens
+synop::unreal::FSynopNpcDialogueSession Dialogue;
+if (Dialogue.Initialize(Cfg).has_value()) {
+    (void)Dialogue.PrimeSystemPromptPrefix(WorldLorePrefixTokens);
+    // Inside AActor::Tick: stream at most 2 tokens per frame via Dialogue.StepTokens(2u, LogitsProvider)
+}</code></pre></div>
+<h3 id="all-4-unreal-engine-5-examples-examplesunreal">All 4 Unreal Engine 5 Examples (<code>examples/unreal/</code>)<a class="anchor" href="#all-4-unreal-engine-5-examples-examplesunreal" aria-label="Link to section">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>Example</th><th>Kind</th><th>What It Demonstrates</th></tr></thead><tbody><tr><td><a href="https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopPolicyExportAndServe.cpp" target="_blank" rel="noopener"><code>SynopPolicyExportAndServe.cpp</code></a></td><td><strong>Runnable CMake E2E</strong></td><td>Offline <code>.safetensors</code> export (<code>obs_mean</code>/<code>obs_inv_std</code> + LoRA), <code>FSynopArtifactManifest</code> validation, <code>FSynopLinearPolicyModel</code> inference from <code>TArray&lt;float&gt;</code>, NaN/corrupt payload rejection, atomic v2 hot-swap, and instant rollback.</td></tr><tr><td><a href="https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopQuantizedGgufServe.cpp" target="_blank" rel="noopener"><code>SynopQuantizedGgufServe.cpp</code></a></td><td><strong>Runnable CMake E2E</strong></td><td>GGUF v3 export (<code>GgufWriter</code>), <code>FSynopTrainedArtifactStore</code> loading &amp; manifest verification, <code>F32</code> vs <code>Q8_0</code> vs <code>Q4_K</code> footprint checks, and quantized linear serving (<code>fp8_scaled_linear</code> &amp; <code>gguf_linear</code>).</td></tr><tr><td><a href="https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopNpcDialogueActor.h" target="_blank" rel="noopener"><code>SynopNpcDialogueActor.h</code></a></td><td><strong>UE5 <code>AActor</code> Drop-In</strong></td><td>Frame-budgeted NPC dialogue &amp; JSON command streaming (<code>TokensPerTickBudget</code>) via <code>FSynopNpcDialogueSession</code>, <code>PrefixRadixCache</code>, per-NPC <code>PersonaLoraId</code>, and <code>GrammarBitmaskFsm</code>.</td></tr><tr><td><a href="https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopCameraVisionComponent.h" target="_blank" rel="noopener"><code>SynopCameraVisionComponent.h</code></a></td><td><strong>UE5 <code>UActorComponent</code> Drop-In</strong></td><td>Converts <code>UTextureRenderTarget2D</code> <code>PF_B8G8R8A8</code> (<code>TArray&lt;FColor&gt;</code>) frames via <code>Bgra8PixelsToNchwF32</code> into proven-finite <code>[1, 3, H, W]</code> NCHW tensors and runs <code>.safetensors</code> classification.</td></tr></tbody></table></div>
+<div class="code-block"><div class="code-bar"><span class="code-lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-bash"># Build and run the standalone C++20 UE5 E2E examples + macro-pollution adapter test via CTest
+CUDA_VISIBLE_DEVICES= cargo build -p synop-ffi --release
+CUDA_VISIBLE_DEVICES= cmake -S cpp -B cpp/build -DBUILD_TESTING=ON -DSYNOP_FFI_LIB_DIR=$PWD/target/release
+CUDA_VISIBLE_DEVICES= cmake --build cpp/build --target \
+  synop_ue5_adapter_no_except_test synop_ue5_policy_serve_example synop_ue5_gguf_serve_example
+CUDA_VISIBLE_DEVICES= ctest --test-dir cpp/build -R &quot;ue5&quot; --output-on-failure</code></pre></div></div><div class="tab-panel" data-panel="unity"><p><strong>Release Archive</strong>: <code>com.synop.runtime-0.1.0-alpha.1.tgz</code> (standard UPM tarball built via <code>scripts/package_game_engines.py</code>, bundling <code>SynOP.dll</code> (<code>netstandard2.1</code>, 0 NuGet deps), <code>Runtime/Unity/*.cs</code> under <code>SynOP.Unity.asmdef</code>, <code>Samples~/ServingAndDistribution/</code>, <code>unity/README.md</code>, and <code>LICENSE</code>). <strong>UPM Guide</strong>: <a href="https://github.com/synop-rs/SynOP/blob/main/unity/README.md" target="_blank" rel="noopener"><code>unity/README.md</code></a> · <strong>Examples Directory</strong>: <a href="https://github.com/synop-rs/SynOP/blob/main/examples/unity/README.md" target="_blank" rel="noopener"><code>examples/unity/</code></a></p>
+<h3 id="core-unity-serving-distribution-scripts-runtimeunity">Core Unity Serving &amp; Distribution Scripts (<code>Runtime/Unity/</code>)<a class="anchor" href="#core-unity-serving-distribution-scripts-runtimeunity" aria-label="Link to section">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>Script</th><th>Primary Types</th><th>Responsibility</th></tr></thead><tbody><tr><td><code>SynopModelDistribution.cs</code></td><td><code>SynopArtifactManifest</code>, <code>SynopTrainedArtifactStore</code>, <code>SynopLinearPolicyModel</code></td><td>Load <code>.safetensors</code> / <code>.gguf</code> from <code>TextAsset.bytes</code>, <code>StreamingAssets/</code>, or <code>Addressables</code>, enforce unified <code>[Out, In]</code> shapes &amp; IEEE-754 finiteness, run 0B-GC <code>Span&lt;float&gt;</code> / <code>NativeArray&lt;float&gt;</code> inference (<code>InferLogitsInto</code>, <code>InferProbabilitiesInto</code>, <code>InferArgmax</code>), and manage hot-swap/rollback.</td></tr><tr><td><code>SynopServingRuntime.cs</code></td><td><code>SynopInferenceBudget</code>, <code>SynopNpcDialogueSession</code>, <code>SynopPipelineServeBridge</code></td><td>Per-frame token &amp; millisecond budget tracking (<code>BeginFrame</code>, <code>HasBudget</code>, <code>TryStepToken</code>), streaming NPC dialogue (<code>PrefixRadixCache</code>, <code>MultiLoraBatchDispatcher</code>, <code>GrammarBitmaskFsm</code>, <code>ByteVocabDetokenizer</code>), and multi-route serving with deterministic <code>IDisposable</code>.</td></tr><tr><td><code>SynopModelServingBehaviour.cs</code></td><td><code>SynopModelServingBehaviour</code></td><td>Drop-in <code>MonoBehaviour</code> with Inspector fields (<code>_modelBytesAsset</code>, <code>_streamingAssetsRelativePath</code>, <code>_obsDim</code>, <code>_actionDim</code>, <code>_hiddenActivation</code>, <code>_loraScale</code>), <code>LoadFromBytes</code> / <code>LoadFromStreamingAssets</code>, <code>HotSwapFromBytes</code>, <code>RollbackModel</code>, <code>CommitActiveModel</code>, and automatic <code>OnDisable()</code>/<code>OnDestroy()</code> disposal.</td></tr><tr><td><code>MediaInterop.cs</code> &amp; <code>SynopUnityExtensions.cs</code></td><td><code>Texture2DToNchwF32</code>, <code>AudioClipToMonoTensorF32</code>, <code>FromNativeArrayFinite</code></td><td>Zero-GC pixel, PCM audio, and <code>Unity.Collections.NativeArray&lt;T&gt;</code> bridges using caller-owned scratch buffers.</td></tr></tbody></table></div>
+<h3 id="drop-in-unity-serving-hot-swap-npc-streaming-code-mono-il2cpp-aot-safe">Drop-In Unity Serving, Hot-Swap &amp; NPC Streaming Code (Mono &amp; IL2CPP AOT Safe)<a class="anchor" href="#drop-in-unity-serving-hot-swap-npc-streaming-code-mono-il2cpp-aot-safe" aria-label="Link to section">#</a></h3>
+<div class="code-block"><div class="code-bar"><span class="code-lang">csharp</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-csharp">using System;
+using UnityEngine;
+using SynOP.Safety;
+using SynOP.Serve;
+using SynOP.Unity;
+
+public sealed class NpcServingController : MonoBehaviour
+{
+    [SerializeField] private SynopModelServingBehaviour? _policyServer;
+    [SerializeField] private TextAsset? _v1PolicyBytes; // npc_policy_v1.safetensors.bytes
+    [SerializeField] private TextAsset? _v2PatchBytes;  // npc_policy_v2_lora.safetensors.bytes
+
+    // Pre-allocated scratch buffers guarantee 0B GC per FixedUpdate frame.
+    private readonly float[] _obs = new float[8];
+    private readonly float[] _action = new float[4];
+
+    private void Start()
+    {
+        if (_policyServer != null &amp;&amp; _v1PolicyBytes != null)
+        {
+            _policyServer.Configure(obsDim: 8, actionDim: 4, modelBytesAsset: _v1PolicyBytes, autoLoadOnEnable: false);
+            SynopResult&lt;WeightSwapReceipt&gt; res = _policyServer.LoadFromBytes(_v1PolicyBytes.bytes, &quot;v1&quot;);
+            if (res.IsErr) Debug.LogError(&quot;[SynOP] v1 load rejected: &quot; + res.Error.Message);
+        }
+    }
+
+    private void FixedUpdate()
+    {
+        if (_policyServer == null || !_policyServer.IsModelLoaded) return;
+        FillObservation(_obs);
+        // Zero-GC inference directly into caller-owned Span&lt;float&gt; (or NativeArray&lt;float&gt;)
+        SynopUnitResult ok = _policyServer.InferActionInto(_obs, _action);
+        if (ok.IsOk) ApplyNpcAction(_action);
+    }
+
+    public void ApplyDlcHotSwap()
+    {
+        if (_policyServer == null || _v2PatchBytes == null) return;
+        SynopResult&lt;WeightSwapReceipt&gt; swap = _policyServer.HotSwapFromBytes(_v2PatchBytes.bytes, &quot;v2&quot;);
+        if (swap.IsErr)
+        {
+            Debug.LogWarning(&quot;[SynOP] Patch rejected; v1 remains active: &quot; + swap.Error.Message);
+            return;
+        }
+        // Revert instantly if telemetry degrades, otherwise call _policyServer.CommitActiveModel().
+    }
+
+    private void FillObservation(float[] dst) { /* populate sensors */ }
+    private void ApplyNpcAction(float[] act) { /* drive locomotion */ }
+}</code></pre></div>
+<h3 id="all-5-unity-examples-examplesunity-upm-samplesservinganddistribution">All 5 Unity Examples (<code>examples/unity/</code> &amp; UPM <code>Samples~/ServingAndDistribution/</code>)<a class="anchor" href="#all-5-unity-examples-examplesunity-upm-samplesservinganddistribution" aria-label="Link to section">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>Script</th><th>Use Case</th><th>Key SynOP Unity APIs</th></tr></thead><tbody><tr><td><a href="https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopPolicyDistributionExample.cs" target="_blank" rel="noopener"><code>SynopPolicyDistributionExample.cs</code></a></td><td>50–100 Hz <code>FixedUpdate</code> steering/behavior policy from <code>TextAsset</code> / <code>StreamingAssets</code> / <code>Addressables</code> with live v2 DLC hot-swap &amp; instant rollback</td><td><code>SynopModelServingBehaviour</code>, <code>SynopTrainedArtifactStore</code>, <code>WeightSwapReceipt</code></td></tr><tr><td><a href="https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopNpcDialogueBehaviour.cs" target="_blank" rel="noopener"><code>SynopNpcDialogueBehaviour.cs</code></a></td><td>Frame-budgeted streaming NPC dialogue (<code>_maxTokensPerFrame</code>, <code>_maxMillisecondsPerFrame</code>) with per-NPC LoRA persona switching &amp; constrained gameplay command tokens</td><td><code>SynopNpcDialogueSession</code>, <code>SynopInferenceBudget</code>, <code>PrefixRadixCache</code>, <code>GrammarBitmaskFsm</code>, <code>MultiLoraBatchDispatcher</code></td></tr><tr><td><a href="https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopTextureClassifier.cs" target="_blank" rel="noopener"><code>SynopTextureClassifier.cs</code></a></td><td>Zero-GC <code>Texture2D</code> frame classification with caller-owned scratch buffers, confidence gate, and hot-swap rollback</td><td><code>MediaInterop.Texture2DToNchwF32</code>, <code>SynopLinearPolicyModel</code>, <code>SynopTrainedArtifactStore</code></td></tr><tr><td><a href="https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopAudioCommandTrigger.cs" target="_blank" rel="noopener"><code>SynopAudioCommandTrigger.cs</code></a></td><td>Microphone / <code>AudioClip</code> voice command trigger using zero-GC mono PCM conversion and temporal RMS + zero-crossing features</td><td><code>MediaInterop.AudioClipToMonoTensorF32</code>, <code>SynopLinearPolicyModel.InferArgmax</code></td></tr><tr><td><a href="https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopGgufQuantizedServeExample.cs" target="_blank" rel="noopener"><code>SynopGgufQuantizedServeExample.cs</code></a></td><td>Low-VRAM quantized <code>.gguf</code> weight distribution &amp; linear serving (<code>Q8_0</code>, <code>Q4_K</code>, <code>FP8 E4M3</code>) for mobile &amp; handheld targets</td><td><code>GgufFile</code>, <code>SynopArtifactManifest.ValidateGguf</code>, <code>SynopCompute.GgufLinear</code>, <code>SynopCompute.Fp8ScaledLinear</code></td></tr></tbody></table></div>
+<ul><li><strong>UPM Install</strong>: Open <strong>Window -&gt; Package Manager -&gt; <code>+</code> -&gt; Add package from tarball...</strong> and select <code>com.synop.runtime-0.1.0-alpha.1.tgz</code> (or <strong>Add package from disk...</strong> on <code>unity/Packages/com.synop.runtime/package.json</code>), then click <strong>Samples -&gt; ServingAndDistribution -&gt; Import</strong>.</li><li><strong>IL2CPP Static Linking</strong>: On iOS, tvOS, visionOS, and WebGL player builds (<code>!UNITY_EDITOR</code>), <code>SynopNativeLib.LibName</code> automatically switches to <code>[DllImport(&quot;__Internal&quot;)]</code> for static <code>libsynop_ffi.a</code>.</li></ul></div></div>
+<hr />
+<h2 id="4-distribution-channels-frame-budgets-zero-downtime-hot-swap">4. Distribution Channels, Frame Budgets &amp; Zero-Downtime Hot-Swap<a class="anchor" href="#4-distribution-channels-frame-budgets-zero-downtime-hot-swap" aria-label="Link to section">#</a></h2>
+<h3 id="41-platform-distribution-matrix">4.1 Platform Distribution Matrix<a class="anchor" href="#41-platform-distribution-matrix" aria-label="Link to section">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>Target Platform</th><th>Unreal Engine 5 (<code>SynopModelDistribution.h</code>)</th><th>Unity (<code>SynopModelDistribution.cs</code>)</th><th>Recommended Format</th></tr></thead><tbody><tr><td><strong>Desktop (Win64 / Linux / macOS)</strong></td><td><code>Content/Models/*.safetensors</code> (<code>NonUFS</code> <code>LoadFromFile</code> or <code>UFS</code> Pak <code>LoadFromMemory</code>)</td><td><code>StreamingAssets/SynOP/*.safetensors</code> (<code>LoadFromStreamingAssets</code>) or <code>TextAsset</code></td><td><code>.safetensors</code> (<code>F32</code>/<code>BF16</code>) or <code>.gguf</code></td></tr><tr><td><strong>Consoles &amp; Packaged Shipping</strong></td><td>Cooked <code>.pak</code> (<code>DirectoriesToAlwaysStageAsUFS</code>) -&gt; <code>FFileHelper::LoadFileToArray</code> -&gt; <code>LoadFromMemory</code></td><td><code>TextAsset</code> (<code>.safetensors.bytes</code>) or <code>Addressables</code> -&gt; <code>LoadFromBytes</code></td><td><code>.safetensors</code> + <code>.gguf</code></td></tr><tr><td><strong>Mobile (iOS / Android) &amp; WebGL</strong></td><td>Cooked Pak memory + static <code>libsynop_ffi.a</code> on iOS</td><td><code>TextAsset.bytes</code> or <code>Addressables</code> (avoid <code>File.ReadAllBytes</code> inside Android APK/WebGL) + <code>__Internal</code> static link</td><td>Compact <code>.safetensors</code> / <code>Q4_K</code> <code>.gguf</code></td></tr><tr><td><strong>Live-Ops / DLC Patches</strong></td><td>Mounted patch <code>.pak</code> or verified download buffer -&gt; <code>HotSwapFromMemory</code></td><td><code>Addressables</code> remote catalog update -&gt; <code>HotSwapFromBytes</code></td><td>Small LoRA <code>.safetensors</code> (<code>lora_a</code>, <code>lora_b</code>, <code>lora_scale</code>)</td></tr></tbody></table></div>
+<h3 id="42-real-time-serving-patterns-frame-budget-guardrails">4.2 Real-Time Serving Patterns &amp; Frame-Budget Guardrails<a class="anchor" href="#42-real-time-serving-patterns-frame-budget-guardrails" aria-label="Link to section">#</a></h3>
+<ol><li><strong>Frame-Budgeted Policy Tick (60 FPS = 16.6 ms · 120 FPS = 8.3 ms)</strong>: Pre-allocate observation and action scratch buffers (<code>TArray&lt;float&gt;</code> in UE5; <code>float[]</code> or <code>NativeArray&lt;float&gt;</code> in Unity) in <code>BeginPlay()</code> / <code>Awake()</code> for <strong>0B per-frame heap allocation</strong>. Round-robin large crowds across ticks (e.g., max <code>K</code> NPCs per tick) so AI inference never breaches the gameplay frame budget.</li><li><strong>Frame-Sliced NPC Dialogue (<code>PrefixRadixCache</code> + Multi-LoRA + Grammar FSM)</strong>: Cache shared world-lore system prompts once per persona (<code>PrimeSystemPromptPrefix</code> / <code>CacheSystemPromptPrefix</code>), switch archetypes without duplicating base weights (<code>PersonaLoraId</code> / <code>SwitchPersona</code>), mask logits to legal JSON/verb tokens (<code>GrammarBitmaskFsm</code>), and cap decode steps per frame (<code>TokensPerTickBudget</code> in UE5; <code>SynopInferenceBudget(maxTokensPerFrame, maxMillisecondsPerFrame)</code> in Unity).</li><li><strong>Zero-GC Camera &amp; Audio Perception</strong>:</li><li><strong>Vision</strong>: UE5 <code>Bgra8PixelsToNchwF32</code> (<code>PF_B8G8R8A8</code> <code>FColor</code> -&gt; <code>[1, 3, H, W]</code>) and Unity <code>MediaInterop.Texture2DToNchwF32</code> (readable <code>Texture2D</code> -&gt; caller-owned <code>3 * W * H</code> scratch buffer).</li><li><strong>Audio</strong>: UE5 <code>InterleavedPcmToMonoTensorF32</code> (<code>ISubmixBufferListener</code> / <code>USoundWave</code>) and Unity <code>MediaInterop.AudioClipToMonoTensorF32</code> (caller-owned PCM scratch buffer) -&gt; spectral/temporal feature head.</li><li><strong>Low-VRAM Quantized <code>.gguf</code> Serving</strong>: Pack dense projection heads into <code>Q8_0</code> (block size 32), <code>Q4_K</code> (super-block size 256), or per-channel <code>FP8 E4M3</code> and run <code>synop::compute::gguf_linear</code> / <code>SynopCompute.GgufLinear</code> or <code>fp8_scaled_linear</code> / <code>Fp8ScaledLinear</code> directly over <code>libsynop_ffi</code>.</li></ol>
+<h3 id="43-zero-downtime-hot-swap-rollback-protocol">4.3 Zero-Downtime Hot-Swap &amp; Rollback Protocol<a class="anchor" href="#43-zero-downtime-hot-swap-rollback-protocol" aria-label="Link to section">#</a></h3>
+<p>Both <code>FSynopTrainedArtifactStore</code> (UE5) and <code>SynopTrainedArtifactStore</code> (Unity) delegate generation tracking and rollback safety to Rust&#x27;s <code>WeightHotSwapCoordinator</code>:</p>
+<figure class="diagram-card"><svg class="synop-diagram synop-seq" viewBox="0 0 972.8 512.0" width="973" height="512" role="img" aria-label="SynOP execution sequence diagram" xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <marker id="synop-seq-end-2" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="dg-arrow-head" />
+  </marker>
+  <marker id="synop-seq-dash-2" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="dg-arrow-teal" />
+  </marker>
+</defs>
+  <line x1="103.8" y1="60.0" x2="103.8" y2="452.0" class="dg-lifeline" />
+  <line x1="383.8" y1="60.0" x2="383.8" y2="452.0" class="dg-lifeline" />
+  <line x1="663.8" y1="60.0" x2="663.8" y2="452.0" class="dg-lifeline" />
+  <line x1="869.0" y1="60.0" x2="869.0" y2="452.0" class="dg-lifeline" />
+  <g class="dg-node">
+    <rect x="26.0" y="22.0" width="155.6" height="38.0" rx="8" class="dg-box" />
+    <rect x="27.0" y="23.0" width="153.6" height="3" rx="1.5" class="dg-bar-copper" />
+    <text x="103.8" y="45.5" text-anchor="middle" class="dg-title">Patch / DLC Loader</text>
+  </g>
+  <g class="dg-node">
+    <rect x="284.4" y="22.0" width="198.8" height="38.0" rx="8" class="dg-box" />
+    <rect x="285.4" y="23.0" width="196.8" height="3" rx="1.5" class="dg-bar-teal" />
+    <text x="383.8" y="45.5" text-anchor="middle" class="dg-title">ArtifactStore + Manifest</text>
+  </g>
+  <g class="dg-node">
+    <rect x="564.4" y="22.0" width="198.8" height="38.0" rx="8" class="dg-box" />
+    <rect x="565.4" y="23.0" width="196.8" height="3" rx="1.5" class="dg-bar-teal" />
+    <text x="663.8" y="45.5" text-anchor="middle" class="dg-title">WeightHotSwapCoordinator</text>
+  </g>
+  <g class="dg-node">
+    <rect x="791.2" y="22.0" width="155.6" height="38.0" rx="8" class="dg-box" />
+    <rect x="792.2" y="23.0" width="153.6" height="3" rx="1.5" class="dg-bar-copper" />
+    <text x="869.0" y="45.5" text-anchor="middle" class="dg-title">Frame Serving Tick</text>
+  </g>
+  <g class="dg-node">
+    <rect x="26.0" y="452.0" width="155.6" height="38.0" rx="8" class="dg-box" />
+    <rect x="27.0" y="453.0" width="153.6" height="3" rx="1.5" class="dg-bar-copper" />
+    <text x="103.8" y="475.5" text-anchor="middle" class="dg-title">Patch / DLC Loader</text>
+  </g>
+  <g class="dg-node">
+    <rect x="284.4" y="452.0" width="198.8" height="38.0" rx="8" class="dg-box" />
+    <rect x="285.4" y="453.0" width="196.8" height="3" rx="1.5" class="dg-bar-teal" />
+    <text x="383.8" y="475.5" text-anchor="middle" class="dg-title">ArtifactStore + Manifest</text>
+  </g>
+  <g class="dg-node">
+    <rect x="564.4" y="452.0" width="198.8" height="38.0" rx="8" class="dg-box" />
+    <rect x="565.4" y="453.0" width="196.8" height="3" rx="1.5" class="dg-bar-teal" />
+    <text x="663.8" y="475.5" text-anchor="middle" class="dg-title">WeightHotSwapCoordinator</text>
+  </g>
+  <g class="dg-node">
+    <rect x="791.2" y="452.0" width="155.6" height="38.0" rx="8" class="dg-box" />
+    <rect x="792.2" y="453.0" width="153.6" height="3" rx="1.5" class="dg-bar-copper" />
+    <text x="869.0" y="475.5" text-anchor="middle" class="dg-title">Frame Serving Tick</text>
+  </g>
+  <line x1="103.8" y1="92.0" x2="379.8" y2="92.0" class="dg-edge" marker-end="url(#synop-seq-end-2)" />
+  <g class="dg-edge-label">
+    <rect x="64.0" y="71.0" width="359.6" height="20" rx="10" />
+    <circle cx="75.0" cy="81.0" r="7.5" class="dg-step-dot" />
+    <text x="75.0" y="84.5" text-anchor="middle" class="dg-step-num">1</text>
+    <text x="87.0" y="84.7" text-anchor="start">Stage candidate v2 .safetensors / LoRA bytes (async)</text>
+  </g>
+  <path d="M 383.8 130.0 H 425.8 V 152.0 H 386.8" class="dg-edge" marker-end="url(#synop-seq-end-2)" />
+  <text x="433.8" y="144.0" class="dg-seq-lbl">2. Check [Out, In] shapes &amp; FiniteState (reject NaN/Inf)</text>
+  <g class="dg-seq-note">
+    <rect x="10.0" y="170.0" width="482.4" height="26" rx="7" />
+    <text x="251.2" y="186.5" text-anchor="middle">On schema or NaN error -&gt; return SYNOP_ERR_NON_FINITE (v1 stays active)</text>
+  </g>
+  <line x1="383.8" y1="230.0" x2="659.8" y2="230.0" class="dg-edge" marker-end="url(#synop-seq-end-2)" />
+  <g class="dg-edge-label">
+    <rect x="353.4" y="209.0" width="340.7" height="20" rx="10" />
+    <circle cx="364.4" cy="219.0" r="7.5" class="dg-step-dot" />
+    <text x="364.4" y="222.5" text-anchor="middle" class="dg-step-num">3</text>
+    <text x="376.4" y="222.7" text-anchor="start">push_cutover(candidate_bundle, expected_prev_gen)</text>
+  </g>
+  <line x1="663.8" y1="274.0" x2="387.8" y2="274.0" class="dg-edge dg-edge-dashed" marker-end="url(#synop-seq-dash-2)" />
+  <g class="dg-edge-label">
+    <rect x="325.1" y="253.0" width="397.4" height="20" rx="10" />
+    <circle cx="336.1" cy="263.0" r="7.5" class="dg-step-dot" />
+    <text x="336.1" y="266.5" text-anchor="middle" class="dg-step-num">4</text>
+    <text x="348.1" y="266.7" text-anchor="start">WeightSwapReceipt (active_gen = v2, rollback_retained = 1)</text>
+  </g>
+  <line x1="869.0" y1="318.0" x2="387.8" y2="318.0" class="dg-edge" marker-end="url(#synop-seq-end-2)" />
+  <g class="dg-edge-label">
+    <rect x="478.1" y="297.0" width="296.6" height="20" rx="10" />
+    <circle cx="489.1" cy="307.0" r="7.5" class="dg-step-dot" />
+    <text x="489.1" y="310.5" text-anchor="middle" class="dg-step-num">5</text>
+    <text x="501.1" y="310.7" text-anchor="start">Serve next gameplay frame on v2 generation</text>
+  </g>
+  <g class="dg-seq-note">
+    <rect x="228.2" y="344.0" width="591.2" height="26" rx="7" />
+    <text x="523.8" y="360.5" text-anchor="middle">Healthy canary -&gt; commit_cutover(v2) frees v1; anomaly -&gt; rollback_cutover() restores v1</text>
+  </g>
+  <line x1="383.8" y1="404.0" x2="659.8" y2="404.0" class="dg-edge" marker-end="url(#synop-seq-end-2)" />
+  <g class="dg-edge-label">
+    <rect x="381.8" y="383.0" width="284.0" height="20" rx="10" />
+    <circle cx="392.8" cy="393.0" r="7.5" class="dg-step-dot" />
+    <text x="392.8" y="396.5" text-anchor="middle" class="dg-step-num">6</text>
+    <text x="404.8" y="396.7" text-anchor="start">commit_cutover(v2) or rollback_cutover()</text>
+  </g>
+</svg></figure>
+<hr />
+<h2 id="5-packaging-drop-in-engine-releases-scriptspackage-game-enginespy">5. Packaging Drop-In Engine Releases (<code>scripts/package_game_engines.py</code>)<a class="anchor" href="#5-packaging-drop-in-engine-releases-scriptspackage-game-enginespy" aria-label="Link to section">#</a></h2>
+<p>Use the zero-dependency Python 3 packager <a href="https://github.com/synop-rs/SynOP/blob/main/scripts/package_game_engines.py" target="_blank" rel="noopener"><code>scripts/package_game_engines.py</code></a> to assemble and self-verify both release archives:</p>
+<div class="stepper"><div class="step-item"><div class="step-badge">01</div><div class="step-content"><div class="step-title">Pre-Flight Dry-Run Check</div><p>Validate plugin manifests (<code>SynOP.uplugin</code>, <code>package.json</code>), header inventory, <code>Samples~/ServingAndDistribution/</code>, and Unity <code>.asmdef</code> layout without writing files:</p>
+<div class="code-block"><div class="code-bar"><span class="code-lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-bash">CUDA_VISIBLE_DEVICES= python3 scripts/package_game_engines.py --dry-run --verify</code></pre></div></div></div><div class="step-item"><div class="step-badge">02</div><div class="step-content"><div class="step-title">Build Native &amp; Managed Binaries</div><p>Compile release <code>libsynop_ffi</code> and the <code>netstandard2.1</code> <code>SynOP.dll</code>:</p>
+<div class="code-block"><div class="code-bar"><span class="code-lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-bash">CUDA_VISIBLE_DEVICES= cargo build -p synop-ffi --release
+CUDA_VISIBLE_DEVICES= dotnet build csharp/src/SynOP/SynOP.csproj -c Release -f netstandard2.1</code></pre></div></div></div><div class="step-item"><div class="step-badge">03</div><div class="step-content"><div class="step-title">Package &amp; Integrity-Verify Both Archives</div><p>Generate <code>SynOP-UE5-Plugin-v0.1.0-alpha.1.zip</code> and <code>com.synop.runtime-0.1.0-alpha.1.tgz</code> under <code>target/release-artifacts/</code>:</p>
+<div class="code-block"><div class="code-bar"><span class="code-lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-bash">CUDA_VISIBLE_DEVICES= python3 scripts/package_game_engines.py \
+  --out-dir target/release-artifacts \
+  --native-lib Linux=target/release/libsynop_ffi.so \
+  --managed-dll csharp/src/SynOP/bin/Release/netstandard2.1/SynOP.dll \
+  --verify</code></pre></div></div></div><div class="step-item"><div class="step-badge">04</div><div class="step-content"><div class="step-title">Automated Multi-Platform GitHub Releases</div><p>On every <code>v*</code> tag push, <code>.github/workflows/release-polyglot.yml</code> compiles <code>libsynop_ffi</code> for <code>linux-x86_64</code>, <code>macos-arm64</code>, and <code>windows-x64</code> alongside <code>netstandard2.1</code> <code>SynOP.dll</code>, executes <code>package_game_engines.py --verify</code>, and attaches both engine archives to the GitHub Release.</p></div></div></div>
+<hr />
+<h2 id="6-verification-boundary-honest-test-coverage">6. Verification Boundary &amp; Honest Test Coverage<a class="anchor" href="#6-verification-boundary-honest-test-coverage" aria-label="Link to section">#</a></h2>
+<p>SynOP explicitly distinguishes what is verified locally against live <code>libsynop_ffi</code> from engine-editor builds that require licensed UE5 / Unity Editor installations:</p>
+<div class="table-wrap"><table><thead><tr><th>Verification Scope</th><th>Status</th><th>Evidence &amp; Exact Boundary</th></tr></thead><tbody><tr><td><strong>UE5 C++20 Headers (<code>-fno-exceptions -fno-rtti</code>) &amp; Live FFI</strong></td><td><strong>Verified</strong></td><td>Compiled via CMake/CTest (<code>synop_ue5_adapter_no_except_test</code>) with all <strong>15 invasive UE5/Windows macros</strong> pre-defined (<code>check</code>, <code>verify</code>, <code>ensure</code>, <code>checkf</code>, <code>TEXT</code>, <code>PI</code>, <code>TRUE</code>, <code>FALSE</code>, <code>ERROR</code>, <code>near</code>, <code>far</code>, <code>small</code>, <code>interface</code>, <code>min</code>, <code>max</code>), executing live against <code>libsynop_ffi</code>.</td></tr><tr><td><strong>UE5 Standalone E2E Serving &amp; GGUF Examples</strong></td><td><strong>Verified</strong></td><td><code>synop_ue5_policy_serve_example</code> (<code>SynopPolicyExportAndServe.cpp</code>) and <code>synop_ue5_gguf_serve_example</code> (<code>SynopQuantizedGgufServe.cpp</code>) run live via <code>ctest --test-dir cpp/build -R &quot;ue5&quot;</code> verifying <code>.safetensors</code> v1/v2 hot-swap, NaN rejection, rollback, and <code>FP8</code>/<code>Q8_0</code>/<code>Q4_K</code> quantized linear parity.</td></tr><tr><td><strong>Unity <code>netstandard2.1</code> Core + Adapter Live Execution</strong></td><td><strong>Verified (via shims)</strong></td><td><code>dotnet test csharp/SynOP.sln -c Release</code> compiles the real <code>unity/Packages/com.synop.runtime/Runtime/Unity/*.cs</code> files under <code>UNITY_5_3_OR_NEWER</code> + <code>TreatWarningsAsErrors=true</code> against Unity API shims and executes live <code>libsynop_ffi.so</code> serving, distribution, hot-swap, and 0-GC <code>Span&lt;T&gt;</code> paths.</td></tr><tr><td><strong>Release Archive Packaging (<code>.zip</code> &amp; <code>.tgz</code>)</strong></td><td><strong>Verified</strong></td><td><code>python3 scripts/package_game_engines.py --verify</code> checks self-contained C99/C++20 headers + <code>synop_abi.h</code>, <code>SynOP.uplugin</code> / <code>package.json</code> version sync, <code>Samples~/ServingAndDistribution/</code>, zero <code>.asmdef</code> collisions, <code>LICENSE</code>, and duplicate-free archive entries.</td></tr><tr><td><strong>Live UE5 Editor / UBT / UHT &amp; Packaged Shipping Builds</strong></td><td><strong>Not yet tested</strong></td><td>Requires a licensed Unreal Engine 5.3+ installation running <code>UnrealBuildTool</code> / <code>UnrealHeaderTool</code> and cooking <code>.pak</code> bundles on <code>Win64</code>, <code>Linux</code>, <code>Mac</code>, <code>Android</code>, and <code>IOS</code>.</td></tr><tr><td><strong>Live Unity Editor (2022.3 LTS / Unity 6) &amp; Device IL2CPP Builds</strong></td><td><strong>Not yet tested</strong></td><td>Live UPM tarball import in Unity Editor, Inspector serialization, and IL2CPP AOT player builds (<code>iOS</code>, <code>Android</code>, <code>WebGL</code>, <code>Windows</code>, <code>macOS</code>) require a Unity Editor installation.</td></tr></tbody></table></div>
+<details class="ref-fold"><summary>Full Local Verification Commands (CPU-Safe with <code>CUDA_VISIBLE_DEVICES=</code>)</summary><div class="ref-fold-body"><div class="code-block"><div class="code-bar"><span class="code-lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code class="language-bash"># 1. Build native C99 FFI core
+CUDA_VISIBLE_DEVICES= cargo build -p synop-ffi --release
+
+# 2. Run UE5 C++20 (-fno-exceptions -fno-rtti) macro-pollution + E2E serving/GGUF tests
+CUDA_VISIBLE_DEVICES= cmake -S cpp -B cpp/build -DBUILD_TESTING=ON -DSYNOP_FFI_LIB_DIR=$PWD/target/release
+CUDA_VISIBLE_DEVICES= cmake --build cpp/build -j
+CUDA_VISIBLE_DEVICES= ctest --test-dir cpp/build -R &quot;ue5&quot; --output-on-failure
+
+# 3. Run C# netstandard2.1/net8.0 + Unity adapter live FFI test suite
+CUDA_VISIBLE_DEVICES= dotnet test csharp/SynOP.sln -c Release
+
+# 4. Run Python offline training &amp; unified UE5/Unity export example
+CUDA_VISIBLE_DEVICES= .venv/bin/python examples/python/06_train_export_for_unreal_unity.py --out-dir target/game-engine-models
+
+# 5. Pre-flight verify UE5 .zip and Unity UPM .tgz packaging
+CUDA_VISIBLE_DEVICES= python3 scripts/package_game_engines.py --dry-run --verify</code></pre></div></div></details>
+<hr />
+<h2 id="7-related-guides-references">7. Related Guides &amp; References<a class="anchor" href="#7-related-guides-references" aria-label="Link to section">#</a></h2>
+<ul><li><a href="08-polyglot-interop-and-engines.html">08 — Polyglot Native Interop &amp; Game / Mobile Engines</a></li><li><a href="04-models-and-serving.html">04 — Models &amp; High-Throughput Serving</a></li><li><a href="10-model-io-hf-acceleration-and-benchmarks.html">10 — Model I/O (GGUF/Safetensors), HF Accelerate &amp; Benchmarks</a></li><li><a href="../architecture.html">11 — C# / Unity IL2CPP Interop Architecture</a></li><li><a href="https://github.com/synop-rs/SynOP/blob/main/unreal/README.md" target="_blank" rel="noopener">UE5 Plugin Drop-In README</a> · <a href="https://github.com/synop-rs/SynOP/blob/main/unity/README.md" target="_blank" rel="noopener">Unity UPM Drop-In README</a> · <a href="https://github.com/synop-rs/SynOP/blob/main/docs/RELEASE.md" target="_blank" rel="noopener">SynOP Release Runbook</a></li></ul></section>
 
   <section id="appendix-crates" class="chapter">
     <h1>Appendix A — 22 Workspace Crates</h1>

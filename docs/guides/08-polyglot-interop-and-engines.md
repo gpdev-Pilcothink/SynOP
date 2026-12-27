@@ -293,73 +293,83 @@ if (!logits || !mask || !dloop || !slots) {
 - **Gotchas**: Mark native C callbacks `noexcept` and return a `SynopStatus` code—never unwind C++ exceptions across `libsynop_ffi`.
 
 @tab [ue5] Unreal Engine 5
-**Transport**: `unreal/Plugins/SynOP/` (UE 5.3+, C++20 `-fno-exceptions -fno-rtti`). All 4 plugin headers pass `cpp/tests/ue5_adapter_test.cpp` with all 15 invasive Unreal/Windows macros pre-defined (`check`, `verify`, `ensure`, `checkf`, `TEXT`, `PI`, `TRUE`, `FALSE`, `ERROR`, `near`, `far`, `small`, `interface`, `min`, `max`).
+**Transport**: `unreal/Plugins/SynOP/` (UE 5.3+, C++20 `-fno-exceptions -fno-rtti`). All plugin headers (`SynopModelDistribution.h`, `SynopServingRuntime.h`, `SynopModelServingComponent.h`, `SynopUnrealTypes.h`, `SynopUnrealMedia.h`, `SynopUnrealSpatial.h`, `SynopVecEnvBridge.h`, `SynopVecEnvComponent.h`) pass `cpp/tests/ue5_adapter_test.cpp` with all 15 invasive Unreal/Windows macros pre-defined (`check`, `verify`, `ensure`, `checkf`, `TEXT`, `PI`, `TRUE`, `FALSE`, `ERROR`, `near`, `far`, `small`, `interface`, `min`, `max`).
+**Serving & Distribution Guide**: [11 — Unreal Engine 5 & Unity: Serving & Distribution](11-unreal-unity-serving-distribution.html) · **Offline Export Script**: [`examples/python/06_train_export_for_unreal_unity.py`](https://github.com/synop-rs/SynOP/blob/main/examples/python/06_train_export_for_unreal_unity.py)
+**UE5 Examples (4)**: [`SynopPolicyExportAndServe.cpp`](https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopPolicyExportAndServe.cpp) · [`SynopQuantizedGgufServe.cpp`](https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopQuantizedGgufServe.cpp) · [`SynopNpcDialogueActor.h`](https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopNpcDialogueActor.h) · [`SynopCameraVisionComponent.h`](https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopCameraVisionComponent.h)
 
 ```bash
-# Validates SynOP.uplugin, builds synop-ffi (release), stages headers + synop_abi.h + native libs
+# 1. Stage local UE5 plugin (builds synop-ffi, stages headers + synop_abi.h + native libs)
 CUDA_VISIBLE_DEVICES= ./scripts/pack_unreal_plugin.sh
-# Optional flags: --skip-rust | --debug
+
+# 2. Build self-contained release archive SynOP-UE5-Plugin-v0.1.0-alpha.1.zip & verify integrity
+CUDA_VISIBLE_DEVICES= python3 scripts/package_game_engines.py \
+  --native-lib Linux=target/release/libsynop_ffi.so --verify
 ```
 
-**Clean UHT Split**: `SynopVecEnvBridge.h` provides pure C++20 `ISynopVecEnvHandler` / `FSynopVecEnvBridge` (synchronous on the game thread, zero hidden threads); `SynopVecEnvComponent.h` wraps it in a Blueprint-spawnable `UCLASS()`.
+**Real-Time Serving & Distribution Layer**: Train offline in Python/Rust, export unified `[Out, In]` `.safetensors` (v1 + v2 LoRA) or quantized `.gguf` weights, validate via `FSynopArtifactManifest` (`NaN`/`Inf` gate), and serve synchronously inside UE5 frame budgets via `USynopModelServingComponent` (`FSynopLinearPolicyModel` + `FSynopTrainedArtifactStore` hot-swap/rollback) and `FSynopNpcDialogueSession` (`PrefixRadixCache` + `MultiLoraBatchDispatcher` + `GrammarBitmaskFsm`).
 
 ```cpp
-UCLASS(ClassGroup = (SynOP), meta = (BlueprintSpawnableComponent))
-class UMyAgentEnvComponent : public USynopVecEnvComponent {
-    GENERATED_BODY()
-public:
-    synop::Expected<void> OnResetEnv(size_t EnvIndex, std::optional<uint64_t> Seed, std::span<float> OutObs) noexcept override {
-        std::fill(OutObs.begin(), OutObs.end(), 0.0f);
-        return {};
+#include "SynopModelDistribution.h"
+#include "SynopModelServingComponent.h"
+
+// Pure C++20 (-fno-exceptions -fno-rtti) load -> serve -> zero-downtime hot-swap -> rollback
+const auto Manifest = synop::unreal::FSynopLinearPolicyModel::BuildManifest(
+    /*ObsDim=*/8, /*HiddenDim=*/32, /*ActionDim=*/4, /*bRequireObsNorm=*/true, /*bRequireLora=*/true);
+
+synop::unreal::FSynopLinearPolicyModel Policy;
+if (Policy.LoadFromMemory(TArrayView<const uint8>(PakBytesV1), &Manifest, "v1").has_value()) {
+    TArray<float> ActionOut;
+    (void)Policy.InferLogits(TArrayView<const float>(SensorObs), ActionOut);
+
+    // Rejects NaN/Inf or schema mismatch before touching active v1 weights:
+    if (Policy.HotSwapFromMemory(TArrayView<const uint8>(PatchBytesV2), &Manifest, "v2").has_value()) {
+        // Instant rollback if canary health check fails; otherwise CommitHotSwap()
+        (void)Policy.CommitHotSwap();
     }
-    synop::Expected<synop::rl::EnvStepOutput> OnStepEnv(size_t EnvIndex, std::span<const float> Action, std::span<float> OutObs) noexcept override {
-        return synop::rl::EnvStepOutput{/*reward=*/1.0f, /*terminated=*/false, /*truncated=*/false};
-    }
-};
+}
 ```
 
-- **Install**: Copy `unreal/Plugins/SynOP/` (populated under `Source/ThirdParty/SynOPFFI/{Include/synop,GeneratedInclude/synop_abi.h,Lib}`) into `<Project>/Plugins/SynOP/`, enable `"SynOP"` in `.uproject`, and regenerate project files.
-- **Gotchas**: Keep `*.generated.h` as the final `#include`; call `Bridge.Shutdown()` in `EndPlay()` before PIE teardown.
+- **Clean UHT Split**: Pure C++20 distribution/serving/env types (`SynopModelDistribution.h`, `SynopServingRuntime.h`, `SynopVecEnvBridge.h`) stay outside UHT; Blueprint-spawnable `UCLASS()` components (`USynopModelServingComponent`, `USynopVecEnvComponent`) keep `*.generated.h` strictly as the final `#include`.
+- **Install**: Extract `SynOP-UE5-Plugin-v0.1.0-alpha.1.zip` (or copy `unreal/Plugins/SynOP/`) into `<Project>/Plugins/SynOP/`, enable `"SynOP"` in `.uproject`, add `"SynOPRuntime"` in `*.Build.cs`, and call `Shutdown()` in `EndPlay()` before PIE teardown.
 
 @tab [cs] C# / Unity
-**Transport**: P/Invoke targeting `netstandard2.1` (C# 9.0, Unity 2021.3+ Mono & IL2CPP AOT) and `net8.0` (`csharp/`, `unity/Packages/com.synop.runtime/`, **0 NuGet runtime packages**). `SynopNativeLib.LibName` switches to `[DllImport("__Internal")]` under `(UNITY_IOS || UNITY_TVOS || UNITY_VISIONOS || UNITY_WEBGL) && !UNITY_EDITOR` (static `libsynop_ffi.a`) and `"synop_ffi"` elsewhere.
-**Runnable Examples**: [`examples/csharp/Program.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/csharp/Program.cs) · [`examples/unity/SynopTextureClassifier.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopTextureClassifier.cs)
+**Transport**: P/Invoke targeting `netstandard2.1` (C# 9.0, Unity 2022.3 LTS / Unity 6 Mono & IL2CPP AOT) and `net8.0` (`csharp/`, `unity/Packages/com.synop.runtime/`, **0 NuGet runtime packages**). `SynopNativeLib.LibName` switches to `[DllImport("__Internal")]` under `(UNITY_IOS || UNITY_TVOS || UNITY_VISIONOS || UNITY_WEBGL) && !UNITY_EDITOR` (static `libsynop_ffi.a`) and `"synop_ffi"` elsewhere.
+**Serving & Distribution Guide**: [11 — Unreal Engine 5 & Unity: Serving & Distribution](11-unreal-unity-serving-distribution.html) · **Offline Export Script**: [`examples/python/06_train_export_for_unreal_unity.py`](https://github.com/synop-rs/SynOP/blob/main/examples/python/06_train_export_for_unreal_unity.py)
+**Unity Examples (5 + C# Quickstart)**: [`SynopPolicyDistributionExample.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopPolicyDistributionExample.cs) · [`SynopNpcDialogueBehaviour.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopNpcDialogueBehaviour.cs) · [`SynopTextureClassifier.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopTextureClassifier.cs) · [`SynopAudioCommandTrigger.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopAudioCommandTrigger.cs) · [`SynopGgufQuantizedServeExample.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopGgufQuantizedServeExample.cs) · [`examples/csharp/Program.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/csharp/Program.cs)
 
 ```bash
 CUDA_VISIBLE_DEVICES= cargo build -p synop-ffi --release
 CUDA_VISIBLE_DEVICES= dotnet test csharp/SynOP.sln -c Release
-LD_LIBRARY_PATH=$PWD/target/release CUDA_VISIBLE_DEVICES= dotnet run --project examples/csharp/SynopQuickstart.csproj -c Release
-# Unity UPM package staging (optional flags: --skip-rust | --skip-dotnet | --debug)
+# Stage UPM package and build distributable com.synop.runtime-0.1.0-alpha.1.tgz (with Samples~/)
 CUDA_VISIBLE_DEVICES= ./scripts/pack_unity_upm.sh
+CUDA_VISIBLE_DEVICES= python3 scripts/package_game_engines.py \
+  --native-lib Linux=target/release/libsynop_ffi.so \
+  --managed-dll csharp/src/SynOP/bin/Release/netstandard2.1/SynOP.dll --verify
 ```
+
+**Real-Time Serving & Distribution Layer**: `SynopModelDistribution.cs` (`SynopArtifactManifest`, `SynopTrainedArtifactStore`, `SynopLinearPolicyModel`), `SynopServingRuntime.cs` (`SynopInferenceBudget`, `SynopNpcDialogueSession`, `SynopPipelineServeBridge`), and `SynopModelServingBehaviour.cs` load the exact same `[Out, In]` `.safetensors` / `.gguf` artifact via `TextAsset` (`.bytes`), `StreamingAssets/`, or `Addressables` with 0B-GC `Span<float>` / `NativeArray<float>` inference and zero-downtime hot-swap/rollback.
 
 ```csharp
 using System;
-using SynOP.Core;
-using SynOP.Nn;
-using SynOP.Rl;
+using SynOP.Safety;
 using SynOP.Serve;
-using SynOP.Translate;
+using SynOP.Unity;
 
-using var fin = TypedTensorOps.FromF32Finite(
-    stackalloc float[] { 1.0f, 2.0f, 0.5f, 1.5f }, stackalloc long[] { 2, 2 }).Unwrap();
-using var mask = TypedTensorOps.CausalMaskF32(2).Unwrap();
-using var masked = TypedTensorOps.ApplyAdditiveMask(fin, mask).Unwrap();
-using var probs = masked.SoftmaxMaskSafe().Unwrap();
+// Attach SynopModelServingBehaviour (or use SynopTrainedArtifactStore + SynopLinearPolicyModel directly)
+SynopResult<WeightSwapReceipt> load = policyServer.LoadFromBytes(v1TextAsset.bytes, "v1");
+if (load.IsOk)
+{
+    // 0B-GC FixedUpdate inference into pre-allocated buffers (Span<float> or NativeArray<float>)
+    policyServer.InferActionInto(obsScratch, actionScratch);
 
-float dloop = NnUtils.DLoopStageConfidence(stackalloc float[] { 0.92f, 0.88f, 0.95f }).Unwrap();
-nuint slots = ServeRuntime.RecurrentKvEffectiveSlots(RecurrentKvCacheMode.LastLoop, 4).Unwrap();
-var dec = ServeRuntime.ScoreDecisionCandidates(stackalloc double[] { 2.2, -0.3 }, 1.0).Unwrap();
-var gate = ServeRuntime.EvaluateEscalationGate(dec.Probabilities, 0.70, 0.15, 0.65).Unwrap();
-var dd = RlOps.DistillDepthStep(
-    stackalloc double[] { 0.6, 1.4, -0.2 }, stackalloc double[] { 0.5, 1.9, -0.4 },
-    studentDepth: 1, teacherDepth: 2, maxLoops: 4).Unwrap();
-string hub = SynopTranslationHub.TranslateSymbolThroughHubJson("pytorch", "F.silu", "jax_flax_linen").Unwrap();
-Console.WriteLine($"dloop={dloop:F4} slots={slots} fastAccept={gate.FastAccepted} ddAccept={dd.Summary.SelfSpecAcceptProb:F3} hub={hub}");
+    // Zero-downtime v2 DLC / Addressables hot-swap (NaN/shape mismatches rejected before cutover)
+    SynopResult<WeightSwapReceipt> swap = policyServer.HotSwapFromBytes(v2PatchBytes, "v2");
+    if (swap.IsErr) policyServer.RollbackModel();
+}
 ```
 
-- **Install & Callbacks**: Add `unity/Packages/com.synop.runtime/package.json` via Unity Package Manager (**Add package from disk...**). Static `[AOT.MonoPInvokeCallback(typeof(...))]` trampolines pin context via `GCHandle` (freed in `drop_fn`). For Unity `NativeArray<float>` zero-GC round-trips, use `SynopUnityExtensions.FromNativeArrayFinite`.
-- **Gotchas**: Never pass instance lambdas as native function pointers under IL2CPP; keep Unity scripts in `Runtime/Unity/` (`SynOP.Unity.asmdef`) to avoid `.asmdef` collisions with `SynOP.dll`.
+- **Install & Samples**: In Unity Package Manager, click **`+` -> Add package from tarball...** on `com.synop.runtime-0.1.0-alpha.1.tgz` (or **Add package from disk...** on `unity/Packages/com.synop.runtime/package.json`) and import **`Samples~/ServingAndDistribution/`**.
+- **IL2CPP & Zero-GC Gotchas**: Never pass instance lambdas as native function pointers under IL2CPP (use static `[AOT.MonoPInvokeCallback]` trampolines with `GCHandle` freed in `drop_fn`); keep Unity scripts in `Runtime/Unity/` (`SynOP.Unity.asmdef`) to avoid `.asmdef` collisions with `SynOP.dll`; dispose serving handles in `OnDisable()`/`OnDestroy()`.
 
 @tab [java] Java 23 FFM
 **Transport**: JDK 23 Panama FFM (`jvm/synop-java`, **0 runtime JAR dependencies**) binding C99 symbols and `StructLayout`s directly via `java.lang.foreign.Linker`, `MethodHandle`, and `MemorySegment`—zero C JNI code.
@@ -548,6 +558,7 @@ func main() {
 
 ## 4. Related Architecture Blueprints & Concept Guides
 
+- [11 — Unreal Engine 5 & Unity: Serving & Distribution](11-unreal-unity-serving-distribution.html)
 - [11 — C# / Unity IL2CPP Interop Blueprint](../architecture/11-csharp-unity-interop.md)
 - [12 — Java / Kotlin / Android / iOS Interop Blueprint](../architecture/12-java-kotlin-mobile-interop.md)
 - [13 — Go 1.22+ cgo Interop Blueprint](../architecture/13-go-cgo-interop.md)

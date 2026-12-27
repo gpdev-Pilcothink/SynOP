@@ -2,8 +2,10 @@
 
 Unreal Engine games rarely need an in-engine training framework. Instead, SynOP for UE5 focuses on:
 
-1. **Trained Artifact Distribution**: loading, schema/finite-verifying, and zero-downtime hot-swapping `.safetensors` and `.gguf` weights trained offline in Python or Rust.
+1. **Trained Artifact Distribution**: loading, schema/finite-verifying, and zero-downtime hot-swapping `.safetensors` and `.gguf` weights trained offline in Python ([`examples/python/06_train_export_for_unreal_unity.py`](../python/06_train_export_for_unreal_unity.py)) or Rust.
 2. **Real-Time Model Serving**: running deterministic, `-fno-exceptions -fno-rtti` C++20 inference inside strict UE5 gameplay frame budgets.
+
+For the full cross-engine workflow (offline export → packaging → serving & hot-swap), see [Guide 11 — Unreal Engine 5 & Unity: Serving & Distribution](../../docs/guides/11-unreal-unity-serving-distribution.md).
 
 ## Examples Included
 

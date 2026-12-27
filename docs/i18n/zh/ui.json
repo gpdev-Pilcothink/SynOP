@@ -32,7 +32,7 @@
   "stat_dialects": "转译器目标方言",
   "stat_ops": "SSOT 核心算子",
   "sec_quickstart": "6 语言快速上手",
-  "sec_manual": "开发者手册（9 篇指南）",
+  "sec_manual": "开发者手册（11 篇指南）",
   "sec_ai": "面向 AI 与机器可读文档",
   "api_title": "交互式 API、FFI 与枢纽规则浏览器",
   "api_desc": "直接从 SynOP Rust 工作区、synop-opschema SSOT、C99 FFI 头文件、RL 训练器注册表与 synop-translate RewriteRegistry 实时提取的零漂移索引。",
@@ -86,6 +86,16 @@
       "slug": "09-what-is-hal-and-hardware-abstraction",
       "title": "09. 什么是 HAL？硬件抽象层架构",
       "desc": "OS PAL dlopen 驱动加载、零 NULL DeviceBacking、CPU/CUDA/ROCm/Metal/Vulkan/TPU 与 OOT NPU"
+    },
+    {
+      "slug": "10-model-io-hf-acceleration-and-benchmarks",
+      "title": "10. 模型 I/O（GGUF/Safetensors）、HF 加速与硬件基准",
+      "desc": "GGUF 与 Safetensors 一等 I/O（兼容 .pt/.pth/.bin/.h5 导入）、synop.accelerate、accel()、470+ PyTorch API 与 7 代硬件实测"
+    },
+    {
+      "slug": "11-unreal-unity-serving-distribution",
+      "title": "11. Unreal Engine 5 与 Unity：实时推理服务与模型分发",
+      "desc": "离线训练 -> 单一 .safetensors/.gguf 导出 -> UE5 与 Unity 实时推理、零停机热切换与 9 个实战示例"
     }
   ]
 }

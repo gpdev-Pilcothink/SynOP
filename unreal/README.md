@@ -54,7 +54,7 @@ All plugin headers wrap `#include "synop/synop.hpp"` inside `THIRD_PARTY_INCLUDE
 
 ## 3. Model Distribution (`Content/Models/*.safetensors`)
 
-Export your trained model offline from Python (`synop.io.save_safetensors`) or Rust (`synop_io::serialize_safetensors_with_metadata`) using the unified PyTorch/Rust `[Out, In]` serving key schema (shared identically by both UE5 and Unity):
+Export your trained model offline from Python (`examples/python/06_train_export_for_unreal_unity.py` / `synop.io.save_safetensors`) or Rust (`synop_io::serialize_safetensors_with_metadata`) using the unified PyTorch/Rust `[Out, In]` serving key schema (shared identically by both UE5 and Unity):
 
 | Tensor Key | Unified Shape (`[Out, In]`) | Required | Purpose |
 | :--- | :--- | :---: | :--- |
@@ -83,7 +83,7 @@ Four practical UE5 serving and distribution examples live under [`examples/unrea
 3. [`SynopNpcDialogueActor.h`](../examples/unreal/SynopNpcDialogueActor.h) (**UE5 `AActor` Drop-In**): Frame-budgeted NPC dialogue & structured command streaming via `FSynopNpcDialogueSession` (`PrefixRadixCache`, per-NPC `PersonaLoraId` routing, `GrammarBitmaskFsm`, `ByteVocabDetokenizer`).
 4. [`SynopCameraVisionComponent.h`](../examples/unreal/SynopCameraVisionComponent.h) (**UE5 `UActorComponent` Drop-In**): Converts UE5 `PF_B8G8R8A8` (`TArray<FColor>`) render-target pixels via `Bgra8PixelsToNchwF32` into proven-finite NCHW `[1, 3, H, W]` tensors for `.safetensors` vision classification.
 
-For full offline-to-engine recipes (Python/Rust export → UE5/Unity distribution → serving patterns), see [docs/guides/unreal-unity-serving-distribution.md](../docs/guides/unreal-unity-serving-distribution.md).
+For full offline-to-engine recipes (Python `examples/python/06_train_export_for_unreal_unity.py` / Rust export → UE5/Unity distribution → serving patterns), see [docs/guides/11-unreal-unity-serving-distribution.md](../docs/guides/11-unreal-unity-serving-distribution.md).
 
 ---
 

@@ -32,7 +32,7 @@
   "stat_dialects": "Dialectos destino del transpilador",
   "stat_ops": "Operadores centrales SSOT",
   "sec_quickstart": "Inicio rápido en 6 lenguajes",
-  "sec_manual": "Manual de desarrollo (9 guías)",
+  "sec_manual": "Manual de desarrollo (11 guías)",
   "sec_ai": "Documentos legibles por IA y máquinas",
   "api_title": "Explorador interactivo de API, FFI y Hub",
   "api_desc": "Índice actualizado sin deriva extraído directamente del workspace Rust de SynOP, el SSOT de synop-opschema, las cabeceras FFI C99, el registro de entrenadores RL y RewriteRegistry de synop-translate.",
@@ -86,6 +86,16 @@
       "slug": "09-what-is-hal-and-hardware-abstraction",
       "title": "09. ¿Qué es HAL? Capa de abstracción de hardware",
       "desc": "Carga de controladores dlopen OS PAL, DeviceBacking cero-NULL, CPU/CUDA/ROCm/Metal/Vulkan/TPU y OOT NPU"
+    },
+    {
+      "slug": "10-model-io-hf-acceleration-and-benchmarks",
+      "title": "10. E/S de modelos (GGUF/Safetensors), aceleración HF y benchmarks",
+      "desc": "E/S primaria GGUF y Safetensors (importación .pt/.pth/.bin/.h5), synop.accelerate, accel(), 470+ APIs PyTorch y 7 generaciones de hardware"
+    },
+    {
+      "slug": "11-unreal-unity-serving-distribution",
+      "title": "11. Unreal Engine 5 y Unity: Serving y distribución",
+      "desc": "Entrenamiento offline -> exportación única .safetensors/.gguf -> serving en tiempo real en UE5 y Unity, hot-swap y 9 ejemplos"
     }
   ]
 }

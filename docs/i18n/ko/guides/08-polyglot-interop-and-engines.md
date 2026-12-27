@@ -201,68 +201,81 @@ if (!logits || !mask) {
 - **주의 사항**: 네이티브 C 콜백은 `noexcept`로 표시하고 `SynopStatus` 코드를 반환합니다. C++ 예외를 `libsynop_ffi` 경계 너머로 unwind하지 않습니다.
 
 @tab [ue5] Unreal Engine 5
-**전송 계층**: `unreal/Plugins/SynOP/`(UE 5.3+, C++20 `-fno-exceptions -fno-rtti`). 4개 플러그인 헤더 전체가 침습적 Unreal/Windows 매크로 15종(`check`, `verify`, `ensure`, `checkf`, `TEXT`, `PI`, `TRUE`, `FALSE`, `ERROR`, `near`, `far`, `small`, `interface`, `min`, `max`)이 사전 정의된 `cpp/tests/ue5_adapter_test.cpp`를 통과합니다.
+**전송 계층**: `unreal/Plugins/SynOP/`(UE 5.3+, C++20 `-fno-exceptions -fno-rtti`). 배포·서빙·미디어·환경 헤더 전체(`SynopModelDistribution.h`, `SynopServingRuntime.h`, `SynopModelServingComponent.h`, `SynopUnrealTypes.h`, `SynopUnrealMedia.h`, `SynopUnrealSpatial.h`, `SynopVecEnvBridge.h`, `SynopVecEnvComponent.h`)가 침습적 Unreal/Windows 매크로 15종(`check`, `verify`, `ensure`, `checkf`, `TEXT`, `PI`, `TRUE`, `FALSE`, `ERROR`, `near`, `far`, `small`, `interface`, `min`, `max`)이 사전 정의된 `cpp/tests/ue5_adapter_test.cpp`를 통과합니다.
+**서빙·배포 전용 가이드**: [11 — Unreal Engine 5 & Unity: 서빙 및 모델 배포](11-unreal-unity-serving-distribution.html) · **오프라인 내보내기 스크립트**: [`examples/python/06_train_export_for_unreal_unity.py`](https://github.com/synop-rs/SynOP/blob/main/examples/python/06_train_export_for_unreal_unity.py)
+**UE5 실전 예제 4종**: [`SynopPolicyExportAndServe.cpp`](https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopPolicyExportAndServe.cpp) · [`SynopQuantizedGgufServe.cpp`](https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopQuantizedGgufServe.cpp) · [`SynopNpcDialogueActor.h`](https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopNpcDialogueActor.h) · [`SynopCameraVisionComponent.h`](https://github.com/synop-rs/SynOP/blob/main/examples/unreal/SynopCameraVisionComponent.h)
 
 ```bash
-# Validates SynOP.uplugin, builds synop-ffi (release), stages headers + synop_abi.h + native libs
+# 1. 로컬 UE5 플러그인 스테이징 (synop-ffi 릴리스 빌드 + 헤더·synop_abi.h·네이티브 라이브러리 배치)
 CUDA_VISIBLE_DEVICES= ./scripts/pack_unreal_plugin.sh
-# Optional flags: --skip-rust | --debug
+
+# 2. 독립 배포용 릴리스 아카이브 SynOP-UE5-Plugin-v0.1.0-alpha.1.zip 패키징 및 무결성 검증
+CUDA_VISIBLE_DEVICES= python3 scripts/package_game_engines.py \
+  --native-lib Linux=target/release/libsynop_ffi.so --verify
 ```
 
-**명확한 UHT 분리**: `SynopVecEnvBridge.h`는 순수 C++20 `ISynopVecEnvHandler` / `FSynopVecEnvBridge`(게임 스레드 동기 실행, 숨겨진 스레드 0)를 제공하고 `SynopVecEnvComponent.h`는 이를 블루프린트 생성 가능한 `UCLASS()`로 감쌉니다.
+**실시간 서빙·배포 계층**: Python/Rust에서 오프라인 학습 후 통일된 `[Out, In]` 스키마의 `.safetensors`(v1 + v2 LoRA) 또는 양자화 `.gguf`를 내보내고, UE5에서는 `FSynopArtifactManifest`(`NaN`/`Inf` 게이트)로 검증한 뒤 `USynopModelServingComponent`(`FSynopLinearPolicyModel` + `FSynopTrainedArtifactStore` 무중단 핫스왑·롤백) 및 `FSynopNpcDialogueSession`(`PrefixRadixCache` + `MultiLoraBatchDispatcher` + `GrammarBitmaskFsm`)으로 프레임 버짓 안에서 서빙합니다.
 
 ```cpp
-UCLASS(ClassGroup = (SynOP), meta = (BlueprintSpawnableComponent))
-class UMyAgentEnvComponent : public USynopVecEnvComponent {
-    GENERATED_BODY()
-public:
-    synop::Expected<void> OnResetEnv(size_t EnvIndex, std::optional<uint64_t> Seed, std::span<float> OutObs) noexcept override {
-        std::fill(OutObs.begin(), OutObs.end(), 0.0f);
-        return {};
-    }
-    synop::Expected<synop::rl::EnvStepOutput> OnStepEnv(size_t EnvIndex, std::span<const float> Action, std::span<float> OutObs) noexcept override {
-        return synop::rl::EnvStepOutput{/*reward=*/1.0f, /*terminated=*/false, /*truncated=*/false};
-    }
-};
-```
+#include "SynopModelDistribution.h"
+#include "SynopModelServingComponent.h"
 
-- **설치**: `Source/ThirdParty/SynOPFFI/{Include/synop,GeneratedInclude/synop_abi.h,Lib}`가 채워진 `unreal/Plugins/SynOP/`을 `<Project>/Plugins/SynOP/`에 복사하고 `.uproject`에서 `"SynOP"`을 활성화한 뒤 프로젝트 파일을 재생성합니다.
-- **주의 사항**: `*.generated.h`는 항상 마지막 `#include`로 유지하며, PIE 종료 전 `EndPlay()`에서 `Bridge.Shutdown()`을 호출합니다.
+// 순수 C++20 (-fno-exceptions -fno-rtti) 로드 -> 추론 -> 무중단 핫스왑 -> 롤백
+const auto Manifest = synop::unreal::FSynopLinearPolicyModel::BuildManifest(
+    /*ObsDim=*/8, /*HiddenDim=*/32, /*ActionDim=*/4, /*bRequireObsNorm=*/true, /*bRequireLora=*/true);
 
-@tab [cs] C# / Unity
-**전송 계층**: `netstandard2.1`(C# 9.0, Unity 2021.3+ Mono 및 IL2CPP AOT)과 `net8.0`(`csharp/`, `unity/Packages/com.synop.runtime/`) 대상 P/Invoke입니다. `SynopNativeLib.LibName`은 `(UNITY_IOS || UNITY_TVOS || UNITY_VISIONOS || UNITY_WEBGL) && !UNITY_EDITOR`에서 `[DllImport("__Internal")]`(정적 `libsynop_ffi.a`)로, 그 외 환경에서는 `"synop_ffi"`로 자동 전환됩니다.
+synop::unreal::FSynopLinearPolicyModel Policy;
+if (Policy.LoadFromMemory(TArrayView<const uint8>(PakBytesV1), &Manifest, "v1").has_value()) {
+    TArray<float> ActionOut;
+    (void)Policy.InferLogits(TArrayView<const float>(SensorObs), ActionOut);
 
-```bash
-# Checks zero .asmdef collisions, builds synop-ffi + SynOP.dll, stages UPM package
-CUDA_VISIBLE_DEVICES= ./scripts/pack_unity_upm.sh
-# Optional flags: --skip-rust | --skip-dotnet | --debug
-```
-
-```csharp
-using SynOP.Core;
-using SynOP.Rl;
-using SynOP.Safety;
-using SynOP.Unity;
-using Unity.Collections;
-
-public sealed class CartPoleEnv : SynopVecEnvBehaviour {
-    protected override SynopUnitResult OnResetEnv(int envIndex, ulong? seed, Span<float> obsOut) {
-        obsOut.Clear();
-        return SynopUnitResult.Ok();
-    }
-    protected override SynopResult<EnvStepOutput> OnStepEnv(int envIndex, ReadOnlySpan<float> action, Span<float> nextObsOut) {
-        nextObsOut.Clear();
-        return SynopResult<EnvStepOutput>.Ok(new EnvStepOutput(reward: 1.0f, terminated: false, truncated: false));
+    // 손상·NaN/Inf 또는 형상 불일치 패치는 활성 v1 가중치를 건드리지 않고 거부:
+    if (Policy.HotSwapFromMemory(TArrayView<const uint8>(PatchBytesV2), &Manifest, "v2").has_value()) {
+        // 이상 징후 시 Policy.Rollback(), 정상 확인 시 CommitHotSwap() 호출
+        (void)Policy.CommitHotSwap();
     }
 }
-
-// Zero-GC Unity NativeArray<float> round-trip (#if UNITY_5_3_OR_NEWER, Jobs/Burst friendly)
-using var obsTensor = SynopUnityExtensions.FromNativeArrayFinite(nativeObs, stackalloc long[] { 1, 8 }).Unwrap();
-obsTensor.CopyF32ToNativeArray(nativeOut);
 ```
 
-- **설치 및 콜백**: Unity Package Manager(**Add package from disk...**)로 `unity/Packages/com.synop.runtime/package.json`을 추가합니다. 정적 `[AOT.MonoPInvokeCallback(typeof(...))]` 트램펄린이 `GCHandle`로 컨텍스트를 고정하고 `drop_fn`에서 해제합니다.
-- **주의 사항**: IL2CPP에서는 인스턴스 람다를 네이티브 함수 포인터로 직접 넘길 수 없습니다. `SynOP.dll`과 `.asmdef` 충돌을 피하려면 Unity 스크립트를 `Runtime/Unity/`(`SynOP.Unity.asmdef`)에 유지합니다.
+- **명확한 UHT 분리**: 순수 C++20 배포·서빙·환경 타입(`SynopModelDistribution.h`, `SynopServingRuntime.h`, `SynopVecEnvBridge.h`)은 UHT 밖에 두고, 블루프린트 컴포넌트(`USynopModelServingComponent`, `USynopVecEnvComponent`)만 `*.generated.h`를 마지막 `#include`로 유지합니다.
+- **설치 및 정리**: `SynOP-UE5-Plugin-v0.1.0-alpha.1.zip`을 `<Project>/Plugins/SynOP/`에 압축 해제(또는 `unreal/Plugins/SynOP/` 복사)하고 `.uproject`에서 `"SynOP"` 활성화, `*.Build.cs`에 `"SynOPRuntime"`을 추가하며 PIE 종료 전 `EndPlay()`에서 `Shutdown()`을 호출합니다.
+
+@tab [cs] C# / Unity
+**전송 계층**: `netstandard2.1`(C# 9.0, Unity 2022.3 LTS / Unity 6 Mono 및 IL2CPP AOT)과 `net8.0`(`csharp/`, `unity/Packages/com.synop.runtime/`, **NuGet 런타임 의존성 0**) 대상 P/Invoke입니다. `SynopNativeLib.LibName`은 `(UNITY_IOS || UNITY_TVOS || UNITY_VISIONOS || UNITY_WEBGL) && !UNITY_EDITOR`에서 `[DllImport("__Internal")]`(정적 `libsynop_ffi.a`)로, 그 외 환경에서는 `"synop_ffi"`로 자동 전환됩니다.
+**서빙·배포 전용 가이드**: [11 — Unreal Engine 5 & Unity: 서빙 및 모델 배포](11-unreal-unity-serving-distribution.html) · **오프라인 내보내기 스크립트**: [`examples/python/06_train_export_for_unreal_unity.py`](https://github.com/synop-rs/SynOP/blob/main/examples/python/06_train_export_for_unreal_unity.py)
+**Unity 실전 예제 5종 (+ C# 빠른 시작)**: [`SynopPolicyDistributionExample.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopPolicyDistributionExample.cs) · [`SynopNpcDialogueBehaviour.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopNpcDialogueBehaviour.cs) · [`SynopTextureClassifier.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopTextureClassifier.cs) · [`SynopAudioCommandTrigger.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopAudioCommandTrigger.cs) · [`SynopGgufQuantizedServeExample.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/unity/SynopGgufQuantizedServeExample.cs) · [`examples/csharp/Program.cs`](https://github.com/synop-rs/SynOP/blob/main/examples/csharp/Program.cs)
+
+```bash
+# UPM 패키지 스테이징 및 배포용 com.synop.runtime-0.1.0-alpha.1.tgz 패키징·검증 (Samples~/ 포함)
+CUDA_VISIBLE_DEVICES= ./scripts/pack_unity_upm.sh
+CUDA_VISIBLE_DEVICES= python3 scripts/package_game_engines.py \
+  --native-lib Linux=target/release/libsynop_ffi.so \
+  --managed-dll csharp/src/SynOP/bin/Release/netstandard2.1/SynOP.dll --verify
+```
+
+**실시간 서빙·배포 계층**: `SynopModelDistribution.cs`(`SynopArtifactManifest`, `SynopTrainedArtifactStore`, `SynopLinearPolicyModel`), `SynopServingRuntime.cs`(`SynopInferenceBudget`, `SynopNpcDialogueSession`, `SynopPipelineServeBridge`), `SynopModelServingBehaviour.cs`가 UE5와 완전히 동일한 `[Out, In]` `.safetensors` / `.gguf` 아티팩트를 `TextAsset`(`.bytes`)·`StreamingAssets/`·`Addressables`에서 로드하고 0B-GC `Span<float>` / `NativeArray<float>` 추론 및 무중단 핫스왑·롤백을 수행합니다.
+
+```csharp
+using System;
+using SynOP.Safety;
+using SynOP.Serve;
+using SynOP.Unity;
+
+// SynopModelServingBehaviour 컴포넌트(또는 SynopTrainedArtifactStore + SynopLinearPolicyModel 직접 사용)
+SynopResult<WeightSwapReceipt> load = policyServer.LoadFromBytes(v1TextAsset.bytes, "v1");
+if (load.IsOk)
+{
+    // 사전 할당 버퍼를 사용한 0B-GC FixedUpdate 추론 (Span<float> 또는 NativeArray<float>)
+    policyServer.InferActionInto(obsScratch, actionScratch);
+
+    // 무중단 v2 DLC / Addressables 핫스왑 (NaN·형상 불일치는 컷오버 전 자동 거부)
+    SynopResult<WeightSwapReceipt> swap = policyServer.HotSwapFromBytes(v2PatchBytes, "v2");
+    if (swap.IsErr) policyServer.RollbackModel();
+}
+```
+
+- **설치 및 샘플 가져오기**: Unity Package Manager에서 **`+` -> Add package from tarball...**로 `com.synop.runtime-0.1.0-alpha.1.tgz`를 설치(또는 **Add package from disk...**로 `unity/Packages/com.synop.runtime/package.json` 지정)한 뒤 **`Samples~/ServingAndDistribution/`** 5종 샘플을 Import합니다.
+- **IL2CPP 및 0-GC 주의 사항**: IL2CPP에서는 인스턴스 람다를 네이티브 함수 포인터로 직접 넘길 수 없으므로 정적 `[AOT.MonoPInvokeCallback]` 트램펄린 + `GCHandle`(`drop_fn` 해제)을 사용합니다. `SynOP.dll`과 `.asmdef` 충돌을 피하려면 Unity 스크립트를 `Runtime/Unity/`(`SynOP.Unity.asmdef`)에 유지하고 `OnDisable()`/`OnDestroy()`에서 서빙 핸들을 반드시 `Dispose()`합니다.
 
 @tab [java] Java 23 FFM
 **전송 계층**: JDK 23 Panama FFM(`jvm/synop-java`)이 C JNI 코드 없이 `java.lang.foreign.Linker`, `MethodHandle`, `MemorySegment`로 **1,759개** C99 심볼과 **179개** `StructLayout`을 직접 바인딩합니다.

@@ -32,7 +32,7 @@
   "stat_dialects": "Dialectes cibles du transpileur",
   "stat_ops": "Core Ops SSOT",
   "sec_quickstart": "Démarrage rapide dans 6 langages",
-  "sec_manual": "Manuel développeur (9 guides)",
+  "sec_manual": "Manuel développeur (11 guides)",
   "sec_ai": "Documents lisibles par l'IA et exploitables par machine",
   "api_title": "Explorateur interactif API, FFI et Hub",
   "api_desc": "Index en direct et sans dérive extrait directement du workspace Rust de SynOP, du SSOT synop-opschema, des en-têtes FFI C99, du registre des entraîneurs RL et du RewriteRegistry de synop-translate.",
@@ -86,6 +86,16 @@
       "slug": "09-what-is-hal-and-hardware-abstraction",
       "title": "09. Qu'est-ce que le HAL ? Couche d'abstraction matérielle",
       "desc": "Chargement dlopen OS PAL, DeviceBacking zéro-NULL, CPU/CUDA/ROCm/Metal/Vulkan/TPU et OOT NPU"
+    },
+    {
+      "slug": "10-model-io-hf-acceleration-and-benchmarks",
+      "title": "10. E/S de modèles (GGUF/Safetensors), accélération HF et benchmarks",
+      "desc": "E/S primaires GGUF et Safetensors (import .pt/.pth/.bin/.h5), synop.accelerate, accel(), 470+ API PyTorch et matériel 7 générations"
+    },
+    {
+      "slug": "11-unreal-unity-serving-distribution",
+      "title": "11. Unreal Engine 5 & Unity : Serving et distribution",
+      "desc": "Entraînement hors ligne -> export unique .safetensors/.gguf -> serving temps réel UE5 & Unity, hot-swap et 9 exemples"
     }
   ]
 }

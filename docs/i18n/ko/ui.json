@@ -86,6 +86,16 @@
       "slug": "09-what-is-hal-and-hardware-abstraction",
       "title": "09. 하드웨어 추상화 계층 (HAL)",
       "desc": "드라이버 런타임 동적 로드와 CPU·GPU·가속기 공통 백엔드 실행 원리"
+    },
+    {
+      "slug": "10-model-io-hf-acceleration-and-benchmarks",
+      "title": "10. 모델 I/O (GGUF/Safetensors), HF 가속 및 벤치마크",
+      "desc": "GGUF·Safetensors 기본 I/O(.pt/.pth/.bin/.h5 호환 임포트), synop.accelerate, accel(), 470+ PyTorch API 및 7세대 하드웨어 벤치마크"
+    },
+    {
+      "slug": "11-unreal-unity-serving-distribution",
+      "title": "11. Unreal Engine 5 & Unity: 서빙 및 모델 배포",
+      "desc": "오프라인 학습 -> 단일 .safetensors/.gguf 내보내기 -> UE5·Unity 실시간 서빙, 무중단 핫스왑 및 실전 예제 9종"
     }
   ]
 }

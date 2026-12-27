@@ -118,7 +118,7 @@ Unity 게임 클라이언트 안에는 학습 프레임워크를 넣지 않고, 
 - **프레임 버짓 실시간 서빙 (`SynopServingRuntime.cs`, `SynopModelServingBehaviour.cs`)**:
   - `SynopInferenceBudget`(프레임당 최대 토큰·밀리초 제한)과 `SynopNpcDialogueSession`(`PrefixRadixCache` + `MultiLoraBatchDispatcher` + `GrammarBitmaskFsm` + `ByteVocabDetokenizer`)으로 프레임 드롭 없는 NPC 대화·정책 추론을 수행한다.
   - `SynopModelServingBehaviour`는 `OnEnable` 로드, `FixedUpdate`/`Update` 0-GC 추론, `WeightHotSwapCoordinator` 기반 무중단 핫스왑·즉시 롤백, `OnDisable`/`OnDestroy` 결정적 네이티브 해제를 제공한다.
-  - 종단간 오프라인 내보내기·배포·서빙 패턴은 [docs/guides/unreal-unity-serving-distribution.md](../guides/unreal-unity-serving-distribution.md) 및 [unity/README.md](../../unity/README.md)에 정리되어 있다.
+  - 종단간 오프라인 내보내기(`examples/python/06_train_export_for_unreal_unity.py`)·배포·서빙 패턴은 [docs/guides/11-unreal-unity-serving-distribution.md](../guides/11-unreal-unity-serving-distribution.md) 및 [unity/README.md](../../unity/README.md)에 정리되어 있다.
 - **표준 UPM 타르볼 패키징 (`com.synop.runtime-<version>.tgz`)**:
   - 무의존성 Python 3 스크립트 `scripts/package_game_engines.py`가 `unity/Packages/com.synop.runtime/**`(`Samples~/ServingAndDistribution/` 포함), `unity/README.md`, `LICENSE`, `package/package.json` 버전 동기화 및 `.asmdef` 충돌 검사를 거쳐 `com.synop.runtime-<version>.tgz`를 생성·자체 검증한다(`--dry-run` / `--verify`).
   - `v*` 태그 푸시 시 `.github/workflows/release-polyglot.yml`의 `game-engines` 잡이 멀티플랫폼 `libsynop_ffi`와 `netstandard2.1` `SynOP.dll`을 포함해 `com.synop.runtime-<version>.tgz`(및 UE5 `SynOP-UE5-Plugin-v<version>.zip`)를 GitHub Release에 자동 첨부한다.

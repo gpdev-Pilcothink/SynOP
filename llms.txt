@@ -28,6 +28,7 @@
 - [08. Polyglot Interop & Engines](https://synop-rs.github.io/SynOP/guides/08-polyglot-interop-and-engines.html): C99/C++20, Unreal Engine 5.3+, C#/Unity IL2CPP UPM, Java 23 Panama FFM, KMP, Go cgo, Android AAR & iOS
 - [09. What Is HAL? Hardware Abstraction Layer](https://synop-rs.github.io/SynOP/guides/09-what-is-hal-and-hardware-abstraction.html): Runtime dlopen OS PAL, zero-NULL DeviceBacking, CPU/CUDA/ROCm/Metal/Vulkan/TPU & OOT NPU
 - [10. Model I/O (GGUF/Safetensors), HF Accelerate & Benchmarks](https://synop-rs.github.io/SynOP/guides/10-model-io-hf-acceleration-and-benchmarks.html): GGUF & Safetensors primary I/O (with .pt/.pth/.bin/.h5 import), synop.accelerate, accel(), 470+ PyTorch APIs & 7-Gen HW
+- [11. Unreal Engine 5 & Unity: Serving & Distribution](https://synop-rs.github.io/SynOP/guides/11-unreal-unity-serving-distribution.html): Offline train -> single .safetensors/.gguf export -> real-time UE5 & Unity serving, hot-swap & 9 examples
 
 ## Core Concept Guides
 - [What Is OS PAL & Runtime dlopen?](https://synop-rs.github.io/SynOP/concepts/os-pal-and-dynamic-dlopen.html): Why SynOP compiles with zero vendor SDKs, discovers GPU drivers dynamically, guards fork(), and jails file paths.

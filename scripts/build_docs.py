@@ -95,7 +95,7 @@ EN_UI: dict[str, Any] = {
     "stat_dialects": "Transpiler Dialects",
     "stat_ops": "SSOT Core Ops",
     "sec_quickstart": "Quickstart Across 7 Languages",
-    "sec_manual": "Developer Manual (10 Guides)",
+    "sec_manual": "Developer Manual (11 Guides)",
     "sec_ai": "AI-Readable & Machine-Consumable Documents",
     "api_title": "Interactive API, FFI & Hub Explorer",
     "api_desc": (
@@ -163,6 +163,11 @@ EN_UI: dict[str, Any] = {
             "slug": "10-model-io-hf-acceleration-and-benchmarks",
             "title": "10. Model I/O (GGUF/Safetensors), HF Accelerate & Benchmarks",
             "desc": "GGUF & Safetensors primary I/O (with .pt/.pth/.bin/.h5 import), synop.accelerate, accel(), 470+ PyTorch APIs & 7-Gen HW",
+        },
+        {
+            "slug": "11-unreal-unity-serving-distribution",
+            "title": "11. Unreal Engine 5 & Unity: Serving & Distribution",
+            "desc": "Offline train -> single .safetensors/.gguf export -> real-time UE5 & Unity serving, hot-swap & 9 examples",
         },
     ],
 }

@@ -46,7 +46,7 @@ Or point Unity Package Manager (**Add package from disk...**) directly at `unity
 
 ## 3. Model Distribution (`StreamingAssets` / `TextAsset` / `Addressables`)
 
-Export compact `.safetensors` weights offline in Python or Rust using the unified PyTorch/Rust `[Out, In]` serving schema shared identically by both Unity and Unreal Engine 5 (`w1: [HiddenDim, ObsDim]`, `b1: [HiddenDim]`, `w2: [ActionDim, HiddenDim]`, `b2: [ActionDim]`, optional `obs_mean`/`obs_inv_std: [ObsDim]`, optional `lora_a: [LoraRank, HiddenDim]` or `[LoraRank, ObsDim]`, `lora_b: [ActionDim, LoraRank]`, `lora_scale: [1]`):
+Export compact `.safetensors` (v1 + v2 LoRA hot-swap) and `.gguf` weights offline in Python (`examples/python/06_train_export_for_unreal_unity.py`) or Rust using the unified PyTorch/Rust `[Out, In]` serving schema shared identically by both Unity and Unreal Engine 5 (`w1: [HiddenDim, ObsDim]`, `b1: [HiddenDim]`, `w2: [ActionDim, HiddenDim]`, `b2: [ActionDim]`, optional `obs_mean`/`obs_inv_std: [ObsDim]`, optional `lora_a: [LoraRank, HiddenDim]` or `[LoraRank, ObsDim]`, `lora_b: [ActionDim, LoraRank]`, `lora_scale: [1]`):
 
 | Distribution Channel | Best For | Unity Loading Path |
 | :--- | :--- | :--- |
@@ -81,7 +81,7 @@ Five end-to-end Unity serving and distribution examples are provided in [`exampl
 4. [`SynopAudioCommandTrigger.cs`](../examples/unity/SynopAudioCommandTrigger.cs): Extracts mono PCM from `AudioClip` via `MediaInterop.AudioClipToMonoTensorF32` and runs lightweight audio feature + command trigger serving.
 5. [`SynopGgufQuantizedServeExample.cs`](../examples/unity/SynopGgufQuantizedServeExample.cs): Loads and inspects compact quantized `.gguf` artifacts via `SynopTrainedArtifactStore` / `GgufFile` for memory-constrained runtime serving.
 
-For the full cross-engine workflow (offline Python/Rust export → Unity/UE5 distribution → serving patterns), see [docs/guides/unreal-unity-serving-distribution.md](../docs/guides/unreal-unity-serving-distribution.md).
+For the full cross-engine workflow (offline Python `examples/python/06_train_export_for_unreal_unity.py` / Rust export → Unity/UE5 distribution → serving patterns), see [docs/guides/11-unreal-unity-serving-distribution.md](../docs/guides/11-unreal-unity-serving-distribution.md).
 
 ---
 
