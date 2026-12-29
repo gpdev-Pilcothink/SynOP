@@ -8,6 +8,7 @@
 mod batch;
 mod queue;
 mod types;
+mod varlen_pack;
 
 pub use batch::{
     ContinuousBatchScheduler, DecodeStepItem, PrefillChunkItem, RemoteKvAdmitItem, StepSchedulePlan,
@@ -19,4 +20,7 @@ pub use queue::{
 pub use types::{
     AsyncWakeHandle, PreemptionPolicy, ReqId, RequestId, SeqExecPhase, SeqId, ServeError,
     ServeResult, WaitOutcome, monotonic_now_ns,
+};
+pub use varlen_pack::{
+    VarlenBatchPacker, VarlenPackedBatch, VarlenSeqSlot, VarlenSequenceInput, VarlenSlotKind,
 };

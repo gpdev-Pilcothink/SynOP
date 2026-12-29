@@ -11,17 +11,18 @@
 //! automatic power-of-2 padding for TurboQuant, per-layer `sliding_window`, `logit_softcap`, and `attn_scale`).
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use synop_compute::{
     attention_sink_decode_ex, cascade_merge_lse, cat_dim, compute_head_retrieval_scores,
-    flash_attn_varlen, gather_kv_by_head_indices, i32_tensor_from_slice, paged_attention_splitk,
-    paged_kv_block_minmax_reset, paged_kv_block_minmax_update, paged_kv_scatter,
-    quest_block_sparse_scores, select_obs_window_indices, slice_dim,
-    turboquant_flash_attention_ex, turboquant_paged_attention_splitk, turboquant_paged_kv_scatter,
-    turboquant_quantize_kv, turboquant_sink_attention_ex, ComputeContext, ComputeError,
-    DenseTensor, KvCacheStorageMode, KvPoolKind, ObsWindowSelectParams, PagedAttentionParams,
-    TurboQuantConfig, TurboQuantPagedKvBuffers, VarlenFlashAttnParams,
+    flash_attn_varlen, gather_kv_by_head_indices, gather_varlen_indices, i32_tensor_from_slice,
+    pack_varlen_slices, paged_attention_splitk, paged_kv_block_minmax_reset,
+    paged_kv_block_minmax_update, paged_kv_scatter, quest_block_sparse_scores,
+    select_obs_window_indices, slice_dim, turboquant_flash_attention_ex,
+    turboquant_paged_attention_splitk, turboquant_paged_kv_scatter, turboquant_quantize_kv,
+    turboquant_sink_attention_ex, ComputeContext, ComputeError, DenseTensor, KvCacheStorageMode,
+    KvPoolKind, ObsWindowSelectParams, PagedAttentionParams, TurboQuantConfig,
+    TurboQuantPagedKvBuffers, VarlenFlashAttnParams,
 };
 use synop_dtype::{ScalarDType, StorageFormat};
 use synop_hal::CopyEndpoint;
@@ -3586,6 +3587,526 @@ impl ComposableKvCache {
         }
     }
 
+    /// Executes multi-sequence variable-length (packed ragged) attention and KV cache updates
+    /// for a single layer across an arbitrary mix of fresh prefills, chunked prefill continuations,
+    /// and decode sequences.
+    ///
+    /// - `seq_ids`: length `B` (distinct sequence IDs in the batch)
+    /// - `cu_seqlens_q`: length `B + 1`, monotonically non-decreasing (`cu_seqlens_q[0] == 0`,
+    ///   `cu_seqlens_q[B] == total_q`), giving each sequence's query slice inside `q_packed`/`k_packed`/`v_packed`
+    /// - `q_packed`: `[total_q, H_q, qk_head_dim]` (F32)
+    /// - `k_packed`: `[total_q, H_kv, qk_head_dim]` (F32)
+    /// - `v_packed`: `[total_q, H_kv, v_head_dim]` (F32)
+    ///
+    /// Returns `[total_q, H_q, v_head_dim]` (F32).
+    #[allow(clippy::too_many_arguments)]
+    pub fn attend_varlen_packed_layer(
+        &mut self,
+        ctx: &ComputeContext,
+        layer_idx: usize,
+        seq_ids: &[u64],
+        cu_seqlens_q: &[i32],
+        q_packed: &DenseTensor,
+        k_packed: &DenseTensor,
+        v_packed: &DenseTensor,
+    ) -> ServeResult<DenseTensor> {
+        if layer_idx >= self.num_layers {
+            return Err(ServeError::LayerIndexOutOfBounds {
+                layer_idx: layer_idx as u16,
+                total_layers: self.num_layers as u16,
+            });
+        }
+        let b = seq_ids.len();
+        if b == 0 {
+            return Err(ServeError::InvalidConfig {
+                reason: "attend_varlen_packed_layer requires non-empty seq_ids",
+            });
+        }
+        if cu_seqlens_q.len() != b + 1 {
+            return Err(ServeError::InvalidConfig {
+                reason: "attend_varlen_packed_layer cu_seqlens_q length must equal seq_ids.len() + 1",
+            });
+        }
+        if q_packed.rank() != 3 || k_packed.rank() != 3 || v_packed.rank() != 3 {
+            return Err(ServeError::InvalidConfig {
+                reason: "attend_varlen_packed_layer expects 3D Q/K/V tensors [total_q, H, D]",
+            });
+        }
+        let total_q = q_packed.dims()[0];
+        if k_packed.dims()[0] != total_q || v_packed.dims()[0] != total_q {
+            return Err(ServeError::InvalidConfig {
+                reason: "attend_varlen_packed_layer Q/K/V total_q dimensions must match",
+            });
+        }
+        if cu_seqlens_q[0] != 0 {
+            return Err(ServeError::InvalidConfig {
+                reason: "attend_varlen_packed_layer requires cu_seqlens_q[0] == 0",
+            });
+        }
+        for w in cu_seqlens_q.windows(2) {
+            if w[1] < w[0] {
+                return Err(ServeError::InvalidConfig {
+                    reason: "attend_varlen_packed_layer requires monotonically non-decreasing cu_seqlens_q",
+                });
+            }
+        }
+        if (cu_seqlens_q[b] as usize) != total_q {
+            return Err(ServeError::InvalidConfig {
+                reason: "attend_varlen_packed_layer cu_seqlens_q[B] must equal total_q",
+            });
+        }
+        let mut seen_ids = HashSet::with_capacity(b);
+        for &sid in seq_ids {
+            if !seen_ids.insert(sid) {
+                return Err(ServeError::InvalidConfig {
+                    reason: "duplicate seq_id in attend_varlen_packed_layer",
+                });
+            }
+        }
+
+        let lcfg = self.layer_configs[layer_idx];
+        let h_q = q_packed.dims()[1];
+        if k_packed.dims()[1] != lcfg.num_kv_heads
+            || v_packed.dims()[1] != lcfg.num_kv_heads
+            || h_q == 0
+            || h_q % lcfg.num_kv_heads != 0
+        {
+            return Err(ServeError::InvalidConfig {
+                reason: "attend_varlen_packed_layer Q/K/V head dimensions mismatch layer config",
+            });
+        }
+        if self.duo_runtime.is_none() {
+            for &sid in seq_ids {
+                if !self.sequences.contains_key(&sid) {
+                    return Err(ServeError::InvalidConfig {
+                        reason: "unknown seq_id in attend_varlen_packed_layer",
+                    });
+                }
+            }
+        }
+        if total_q == 0 {
+            return Ok(DenseTensor::zeros(
+                ctx,
+                &[0, h_q as i64, lcfg.v_head_dim as i64],
+                ScalarDType::F32,
+            )?);
+        }
+
+        let eligible_fast_path = !self.is_duo_calibrating()
+            && self.duo_runtime.is_none()
+            && matches!(self.pruning_policy, KvPruningPolicy::None)
+            && matches!(
+                self.spec.mode,
+                AttentionExecutionMode::FlashAttention
+                    | AttentionExecutionMode::PagedAttention { .. }
+            );
+
+        if eligible_fast_path {
+            let all_fresh = seq_ids
+                .iter()
+                .all(|&sid| self.sequences[&sid].layer_kv_lens[layer_idx] == 0);
+            let is_paged = self.spec.mode.is_paged();
+            let is_f32_codec = matches!(self.spec.codec, KvCompressionCodec::F32);
+            let storage_d = self.layer_storage_dims[layer_idx];
+            let scale = lcfg.effective_scale();
+            let softcap = lcfg.logit_softcap;
+            let eff_win =
+                merge_sliding_window(self.window_size, lcfg.sliding_window).filter(|&w| w > 0);
+
+            // Case A: All fresh prefills — single zero-padding `flash_attn_varlen` + KV persist.
+            if all_fresh && (is_paged || self.tq_cfg(layer_idx).is_none()) {
+                let q_p = pad_last_dim_if_needed(ctx, q_packed, storage_d)?;
+                let k_p = pad_last_dim_if_needed(ctx, k_packed, storage_d)?;
+                let v_p = pad_last_dim_if_needed(ctx, v_packed, storage_d)?;
+                let cu_q_t =
+                    i32_tensor_from_slice(ctx, &[cu_seqlens_q.len() as i64], cu_seqlens_q)?;
+                let vp = VarlenFlashAttnParams {
+                    scale,
+                    is_causal: true,
+                    sliding_window: eff_win,
+                    logit_softcap: softcap,
+                };
+
+                if is_paged {
+                    let blk = self.block_size;
+                    let mut total_extra = 0usize;
+                    for (bi, &sid) in seq_ids.iter().enumerate() {
+                        let q_len = (cu_seqlens_q[bi + 1] - cu_seqlens_q[bi]) as usize;
+                        if q_len == 0 {
+                            continue;
+                        }
+                        let seq = &self.sequences[&sid];
+                        let needed = q_len.div_ceil(blk);
+                        total_extra += needed.saturating_sub(seq.layer_block_tables[layer_idx].len());
+                    }
+                    let avail = self.paged_pools[layer_idx].free_blocks.len();
+                    if avail < total_extra {
+                        return Err(ServeError::KvPoolExhausted {
+                            requested: total_extra as u32,
+                            free: avail as u32,
+                        });
+                    }
+
+                    let out = flash_attn_varlen(
+                        ctx,
+                        q_p.as_ref(),
+                        k_p.as_ref(),
+                        v_p.as_ref(),
+                        &cu_q_t,
+                        &cu_q_t,
+                        &vp,
+                    )?
+                    .0;
+
+                    let mut prev_states: Vec<(u64, usize, usize)> = Vec::with_capacity(b);
+                    let mut all_slots = Vec::with_capacity(total_q);
+                    let mut all_new_blocks = Vec::new();
+                    for (bi, &sid) in seq_ids.iter().enumerate() {
+                        let q_len = (cu_seqlens_q[bi + 1] - cu_seqlens_q[bi]) as usize;
+                        if q_len == 0 {
+                            continue;
+                        }
+                        let (prev_len, prev_blocks) = {
+                            let seq = &self.sequences[&sid];
+                            (
+                                seq.layer_kv_lens[layer_idx],
+                                seq.layer_block_tables[layer_idx].len(),
+                            )
+                        };
+                        prev_states.push((sid, prev_len, prev_blocks));
+                        let (slots, _, new_blocks) =
+                            self.allocate_layer_slots(layer_idx, sid, q_len)?;
+                        all_slots.extend(slots);
+                        all_new_blocks.extend(new_blocks);
+                    }
+                    if let Err(err) = self.paged_pools[layer_idx]
+                        .reset_block_bounds(ctx, &all_new_blocks)
+                        .and_then(|()| {
+                            let slot_t = i32_tensor_from_slice(
+                                ctx,
+                                &[all_slots.len() as i64],
+                                &all_slots,
+                            )?;
+                            self.paged_pools[layer_idx].scatter(
+                                ctx,
+                                k_p.as_ref(),
+                                v_p.as_ref(),
+                                &slot_t,
+                            )
+                        })
+                    {
+                        for (sid, prev_len, prev_blocks) in prev_states {
+                            self.rollback_layer_allocation(layer_idx, sid, prev_len, prev_blocks);
+                        }
+                        return Err(err);
+                    }
+
+                    return if storage_d > lcfg.v_head_dim {
+                        Ok(slice_dim(ctx, &out, 2, 0, lcfg.v_head_dim)?)
+                    } else {
+                        Ok(out)
+                    };
+                } else {
+                    let out = flash_attn_varlen(
+                        ctx,
+                        q_p.as_ref(),
+                        k_p.as_ref(),
+                        v_p.as_ref(),
+                        &cu_q_t,
+                        &cu_q_t,
+                        &vp,
+                    )?
+                    .0;
+
+                    for (bi, &sid) in seq_ids.iter().enumerate() {
+                        let q_start = cu_seqlens_q[bi] as usize;
+                        let q_end = cu_seqlens_q[bi + 1] as usize;
+                        let q_len = q_end - q_start;
+                        if q_len == 0 {
+                            continue;
+                        }
+                        let keep_w = eff_win.map_or(q_len, |w| q_len.min(w));
+                        let drop_n = q_len - keep_w;
+                        let store_start = q_start + drop_n;
+                        let k_store = slice_dim(ctx, k_p.as_ref(), 0, store_start, q_end)?;
+                        let v_store = slice_dim(ctx, v_p.as_ref(), 0, store_start, q_end)?;
+                        let seq = self.sequences.get_mut(&sid).unwrap();
+                        let ll = &mut seq.linear_layers[layer_idx];
+                        ll.evictions += drop_n;
+                        ll.k_sink = None;
+                        ll.v_sink = None;
+                        ll.k_win = Some(k_store);
+                        ll.v_win = Some(v_store);
+                        seq.layer_kv_lens[layer_idx] = ll.sink_len() + ll.win_len();
+                    }
+
+                    return if storage_d > lcfg.v_head_dim {
+                        Ok(slice_dim(ctx, &out, 2, 0, lcfg.v_head_dim)?)
+                    } else {
+                        Ok(out)
+                    };
+                }
+            }
+
+            // Case B: Mixed chunked prefill + decode + fresh prefill on lossless F32 KV cache.
+            // Both CPU and CUDA `flash_attn_varlen` kernels use bottom-right causal alignment
+            // (`local_k <= local_q + (k_len - q_len)`), enabling a single kernel launch across all B sequences.
+            if !all_fresh && is_f32_codec {
+                let q_p = pad_last_dim_if_needed(ctx, q_packed, storage_d)?;
+                let k_p = pad_last_dim_if_needed(ctx, k_packed, storage_d)?;
+                let v_p = pad_last_dim_if_needed(ctx, v_packed, storage_d)?;
+                let cu_q_t =
+                    i32_tensor_from_slice(ctx, &[cu_seqlens_q.len() as i64], cu_seqlens_q)?;
+                let vp = VarlenFlashAttnParams {
+                    scale,
+                    is_causal: true,
+                    sliding_window: eff_win,
+                    logit_softcap: softcap,
+                };
+
+                if is_paged {
+                    let blk = self.block_size;
+                    let mut total_extra = 0usize;
+                    for (bi, &sid) in seq_ids.iter().enumerate() {
+                        let q_len = (cu_seqlens_q[bi + 1] - cu_seqlens_q[bi]) as usize;
+                        if q_len == 0 {
+                            continue;
+                        }
+                        let seq = &self.sequences[&sid];
+                        let cur_len = seq.layer_kv_lens[layer_idx];
+                        let needed = (cur_len + q_len).div_ceil(blk);
+                        total_extra += needed.saturating_sub(seq.layer_block_tables[layer_idx].len());
+                    }
+                    let avail = self.paged_pools[layer_idx].free_blocks.len();
+                    if avail < total_extra {
+                        return Err(ServeError::KvPoolExhausted {
+                            requested: total_extra as u32,
+                            free: avail as u32,
+                        });
+                    }
+
+                    let mut prev_states: Vec<(u64, usize, usize)> = Vec::with_capacity(b);
+                    let mut prev_lens: Vec<usize> = Vec::with_capacity(b);
+                    let mut all_slots = Vec::with_capacity(total_q);
+                    let mut all_new_blocks = Vec::new();
+                    for (bi, &sid) in seq_ids.iter().enumerate() {
+                        let q_len = (cu_seqlens_q[bi + 1] - cu_seqlens_q[bi]) as usize;
+                        let (prev_len, prev_blocks) = {
+                            let seq = &self.sequences[&sid];
+                            (
+                                seq.layer_kv_lens[layer_idx],
+                                seq.layer_block_tables[layer_idx].len(),
+                            )
+                        };
+                        prev_lens.push(prev_len);
+                        if q_len == 0 {
+                            continue;
+                        }
+                        prev_states.push((sid, prev_len, prev_blocks));
+                        let (slots, _, new_blocks) =
+                            self.allocate_layer_slots(layer_idx, sid, q_len)?;
+                        all_slots.extend(slots);
+                        all_new_blocks.extend(new_blocks);
+                    }
+
+                    let attend_res: ServeResult<DenseTensor> = (|| {
+                        self.paged_pools[layer_idx].reset_block_bounds(ctx, &all_new_blocks)?;
+                        let slot_t =
+                            i32_tensor_from_slice(ctx, &[all_slots.len() as i64], &all_slots)?;
+                        self.paged_pools[layer_idx].scatter(
+                            ctx,
+                            k_p.as_ref(),
+                            v_p.as_ref(),
+                            &slot_t,
+                        )?;
+
+                        let mut all_k_slots: Vec<i32> = Vec::new();
+                        let mut cu_k: Vec<i32> = Vec::with_capacity(b + 1);
+                        cu_k.push(0i32);
+                        for (bi, &sid) in seq_ids.iter().enumerate() {
+                            let q_len = (cu_seqlens_q[bi + 1] - cu_seqlens_q[bi]) as usize;
+                            if q_len > 0 {
+                                let seq = &self.sequences[&sid];
+                                let kv_len = seq.layer_kv_lens[layer_idx];
+                                let prev_len = prev_lens[bi];
+                                let start_pos = match eff_win {
+                                    Some(w) => (prev_len + 1).saturating_sub(w),
+                                    None => 0,
+                                };
+                                let bt = &seq.layer_block_tables[layer_idx];
+                                for pos in start_pos..kv_len {
+                                    let bid = bt[pos / blk];
+                                    all_k_slots.push(bid * (blk as i32) + (pos % blk) as i32);
+                                }
+                            }
+                            let cu_next = i32::try_from(all_k_slots.len()).map_err(|_| {
+                                ServeError::InvalidConfig {
+                                    reason: "total_k exceeds i32::MAX in attend_varlen_packed_layer",
+                                }
+                            })?;
+                            cu_k.push(cu_next);
+                        }
+
+                        let (k_all, v_all) = match &self.paged_pools[layer_idx].storage {
+                            PagedPoolStorage::Standard(std_pool) => {
+                                let total_slots = (std_pool.num_blocks * std_pool.block_size) as i64;
+                                let flat_shape = [
+                                    total_slots,
+                                    std_pool.num_kv_heads as i64,
+                                    std_pool.head_dim as i64,
+                                ];
+                                let k_flat = std_pool.k_cache.reshape(&flat_shape)?;
+                                let v_flat = std_pool.v_cache.reshape(&flat_shape)?;
+                                (
+                                    gather_varlen_indices(ctx, &k_flat, &all_k_slots)?,
+                                    gather_varlen_indices(ctx, &v_flat, &all_k_slots)?,
+                                )
+                            }
+                            PagedPoolStorage::TurboQuant(_) => unreachable!("checked is_f32_codec"),
+                        };
+                        let cu_k_t = i32_tensor_from_slice(ctx, &[cu_k.len() as i64], &cu_k)?;
+
+                        Ok(flash_attn_varlen(
+                            ctx,
+                            q_p.as_ref(),
+                            &k_all,
+                            &v_all,
+                            &cu_q_t,
+                            &cu_k_t,
+                            &vp,
+                        )?
+                        .0)
+                    })();
+
+                    let out = match attend_res {
+                        Ok(o) => o,
+                        Err(err) => {
+                            for (sid, prev_len, prev_blocks) in prev_states {
+                                self.rollback_layer_allocation(
+                                    layer_idx,
+                                    sid,
+                                    prev_len,
+                                    prev_blocks,
+                                );
+                            }
+                            return Err(err);
+                        }
+                    };
+
+                    return if storage_d > lcfg.v_head_dim {
+                        Ok(slice_dim(ctx, &out, 2, 0, lcfg.v_head_dim)?)
+                    } else {
+                        Ok(out)
+                    };
+                } else {
+                    let mut k_full_list: Vec<DenseTensor> = Vec::with_capacity(b);
+                    let mut v_full_list: Vec<DenseTensor> = Vec::with_capacity(b);
+                    for (bi, &sid) in seq_ids.iter().enumerate() {
+                        let q_start = cu_seqlens_q[bi] as usize;
+                        let q_end = cu_seqlens_q[bi + 1] as usize;
+                        let q_len = q_end - q_start;
+                        if q_len == 0 {
+                            let empty = DenseTensor::zeros(
+                                ctx,
+                                &[0, lcfg.num_kv_heads as i64, storage_d as i64],
+                                ScalarDType::F32,
+                            )?;
+                            k_full_list.push(empty.clone());
+                            v_full_list.push(empty);
+                            continue;
+                        }
+                        let k_i = slice_dim(ctx, k_p.as_ref(), 0, q_start, q_end)?;
+                        let v_i = slice_dim(ctx, v_p.as_ref(), 0, q_start, q_end)?;
+                        let ll = &self.sequences[&sid].linear_layers[layer_idx];
+                        let k_full = match ll.k_win.as_ref() {
+                            Some(prev) => cat_dim(ctx, &[prev, &k_i], 0)?,
+                            None => k_i,
+                        };
+                        let v_full = match ll.v_win.as_ref() {
+                            Some(prev) => cat_dim(ctx, &[prev, &v_i], 0)?,
+                            None => v_i,
+                        };
+                        k_full_list.push(k_full);
+                        v_full_list.push(v_full);
+                    }
+
+                    let k_refs: Vec<&DenseTensor> = k_full_list.iter().collect();
+                    let v_refs: Vec<&DenseTensor> = v_full_list.iter().collect();
+                    let (k_all, k_meta) = pack_varlen_slices(ctx, &k_refs)?;
+                    let (v_all, _) = pack_varlen_slices(ctx, &v_refs)?;
+                    let cu_k_t = k_meta.to_i32_tensor(ctx)?;
+
+                    let out = flash_attn_varlen(
+                        ctx,
+                        q_p.as_ref(),
+                        &k_all,
+                        &v_all,
+                        &cu_q_t,
+                        &cu_k_t,
+                        &vp,
+                    )?
+                    .0;
+
+                    for (bi, &sid) in seq_ids.iter().enumerate() {
+                        let q_len = (cu_seqlens_q[bi + 1] - cu_seqlens_q[bi]) as usize;
+                        if q_len == 0 {
+                            continue;
+                        }
+                        let k_full = &k_full_list[bi];
+                        let v_full = &v_full_list[bi];
+                        let cur = k_full.dims()[0];
+                        let keep_w = eff_win.map_or(cur, |w| cur.min(w));
+                        let drop_n = cur - keep_w;
+                        let (k_store, v_store) = if drop_n > 0 {
+                            (
+                                slice_dim(ctx, k_full, 0, drop_n, cur)?,
+                                slice_dim(ctx, v_full, 0, drop_n, cur)?,
+                            )
+                        } else {
+                            (k_full.clone(), v_full.clone())
+                        };
+                        let seq = self.sequences.get_mut(&sid).unwrap();
+                        let ll = &mut seq.linear_layers[layer_idx];
+                        ll.evictions += drop_n;
+                        ll.k_sink = None;
+                        ll.v_sink = None;
+                        ll.k_win = Some(k_store);
+                        ll.v_win = Some(v_store);
+                        seq.layer_kv_lens[layer_idx] = ll.sink_len() + ll.win_len();
+                    }
+
+                    return if storage_d > lcfg.v_head_dim {
+                        Ok(slice_dim(ctx, &out, 2, 0, lcfg.v_head_dim)?)
+                    } else {
+                        Ok(out)
+                    };
+                }
+            }
+        }
+
+        // Universal fallback path (DuoAttention, AttentionSink, PagedAttentionSink,
+        // SnapKV/FastKV pruning, CascadePrefixPaged, or quantized mixed batches).
+        let mut outs = Vec::with_capacity(b);
+        for (bi, &sid) in seq_ids.iter().enumerate() {
+            let q_start = cu_seqlens_q[bi] as usize;
+            let q_end = cu_seqlens_q[bi + 1] as usize;
+            if q_start == q_end {
+                continue;
+            }
+            let q_i = slice_dim(ctx, q_packed, 0, q_start, q_end)?;
+            let k_i = slice_dim(ctx, k_packed, 0, q_start, q_end)?;
+            let v_i = slice_dim(ctx, v_packed, 0, q_start, q_end)?;
+            let out_i = if self.layer_kv_seq_len(sid, layer_idx) == 0 {
+                self.prefill_layer(ctx, layer_idx, sid, &q_i, &k_i, &v_i)?
+            } else {
+                self.append_prefill_layer(ctx, layer_idx, sid, &q_i, &k_i, &v_i)?
+            };
+            outs.push(out_i);
+        }
+        let out_refs: Vec<&DenseTensor> = outs.iter().collect();
+        Ok(pack_varlen_slices(ctx, &out_refs)?.0)
+    }
+
     /// Zero-copy shared-prefix Cascade LSE batched 1-token decode across `suffix_seq_ids` at
     /// `layer_idx`, sharing `prefix_seq_id`'s physical KV pages without duplicating prefix KV!
     ///
@@ -4158,4 +4679,432 @@ fn append_linear_kv(
     ll.k_win = Some(k_next);
     ll.v_win = Some(v_next);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn det_vec(len: usize, seed: u64) -> Vec<f32> {
+        let mut s = seed ^ 0x9E37_79B9_7F4A_7C15;
+        (0..len)
+            .map(|_| {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let x = (s >> 33) as u32;
+                ((x as f32) / (u32::MAX as f32 / 2.0) - 0.5) * 1.2
+            })
+            .collect()
+    }
+
+    fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
+        assert_eq!(a.len(), b.len(), "output length mismatch");
+        a.iter()
+            .zip(b.iter())
+            .map(|(&x, &y)| (x - y).abs())
+            .fold(0.0f32, f32::max)
+    }
+
+    fn make_qkv(
+        ctx: &ComputeContext,
+        len: usize,
+        h_q: usize,
+        h_kv: usize,
+        d: usize,
+        seed: u64,
+    ) -> (DenseTensor, DenseTensor, DenseTensor) {
+        let q = DenseTensor::from_f32_slice(
+            ctx,
+            &[len as i64, h_q as i64, d as i64],
+            &det_vec(len * h_q * d, seed),
+        )
+        .expect("q tensor");
+        let k = DenseTensor::from_f32_slice(
+            ctx,
+            &[len as i64, h_kv as i64, d as i64],
+            &det_vec(len * h_kv * d, seed + 100),
+        )
+        .expect("k tensor");
+        let v = DenseTensor::from_f32_slice(
+            ctx,
+            &[len as i64, h_kv as i64, d as i64],
+            &det_vec(len * h_kv * d, seed + 200),
+        )
+        .expect("v tensor");
+        (q, k, v)
+    }
+
+    #[test]
+    fn test_attend_varlen_packed_layer_fresh_prefill_matches_sequential() {
+        let ctx = ComputeContext::cpu(2).expect("cpu ctx");
+        let (h_q, h_kv, d) = (4usize, 2usize, 16usize);
+        let lens = [3usize, 7usize, 5usize];
+        let seq_ids = [10u64, 20u64, 30u64];
+
+        let mut qs = Vec::new();
+        let mut ks = Vec::new();
+        let mut vs = Vec::new();
+        for (i, &len) in lens.iter().enumerate() {
+            let (q, k, v) = make_qkv(&ctx, len, h_q, h_kv, d, (i as u64 + 1) * 1000);
+            qs.push(q);
+            ks.push(k);
+            vs.push(v);
+        }
+        let q_refs: Vec<&DenseTensor> = qs.iter().collect();
+        let k_refs: Vec<&DenseTensor> = ks.iter().collect();
+        let v_refs: Vec<&DenseTensor> = vs.iter().collect();
+        let (q_packed, meta) = pack_varlen_slices(&ctx, &q_refs).expect("pack q");
+        let (k_packed, _) = pack_varlen_slices(&ctx, &k_refs).expect("pack k");
+        let (v_packed, _) = pack_varlen_slices(&ctx, &v_refs).expect("pack v");
+
+        let (qd, kd, vd) = make_qkv(&ctx, seq_ids.len(), h_q, h_kv, d, 9000);
+
+        let modes = [
+            AttentionExecutionMode::PagedAttention {
+                block_size: 4,
+                num_blocks: 32,
+                num_splits: 2,
+            },
+            AttentionExecutionMode::FlashAttention,
+        ];
+
+        for mode in modes {
+            let spec = ServingComboSpec::new(mode, KvCompressionCodec::F32).expect("spec");
+            let mut varlen_cache =
+                ComposableKvCache::new(&ctx, spec, 1, h_kv, d).expect("varlen cache");
+            let mut ref_cache = ComposableKvCache::new(&ctx, spec, 1, h_kv, d).expect("ref cache");
+
+            for (&sid, &len) in seq_ids.iter().zip(lens.iter()) {
+                varlen_cache.init_sequence(sid);
+                varlen_cache.begin_append(sid, len).expect("begin_append");
+                ref_cache.init_sequence(sid);
+                ref_cache.begin_append(sid, len).expect("begin_append");
+            }
+
+            let packed_out = varlen_cache
+                .attend_varlen_packed_layer(
+                    &ctx,
+                    0,
+                    &seq_ids,
+                    &meta.cu_seqlens,
+                    &q_packed,
+                    &k_packed,
+                    &v_packed,
+                )
+                .expect("attend_varlen_packed_layer fresh prefill");
+
+            let mut ref_outs = Vec::new();
+            for (i, &sid) in seq_ids.iter().enumerate() {
+                ref_outs.push(
+                    ref_cache
+                        .prefill_layer(&ctx, 0, sid, &qs[i], &ks[i], &vs[i])
+                        .expect("ref prefill"),
+                );
+            }
+            let ref_refs: Vec<&DenseTensor> = ref_outs.iter().collect();
+            let ref_packed = pack_varlen_slices(&ctx, &ref_refs).expect("pack ref").0;
+
+            let err = max_abs_diff(
+                &packed_out.to_f32_vec(&ctx).expect("packed f32"),
+                &ref_packed.to_f32_vec(&ctx).expect("ref f32"),
+            );
+            assert!(
+                err < 1e-5,
+                "fresh prefill mismatch for mode {}: max_abs_err={}",
+                mode.as_str(),
+                err
+            );
+
+            // Verify persisted KV cache matches via a follow-up decode step across all sequences.
+            for (&sid, &len) in seq_ids.iter().zip(lens.iter()) {
+                assert_eq!(varlen_cache.layer_kv_seq_len(sid, 0), len);
+                varlen_cache.begin_append(sid, 1).expect("begin_append dec");
+                ref_cache.begin_append(sid, 1).expect("begin_append dec");
+            }
+            let dec_varlen = varlen_cache
+                .decode_layer_batch(&ctx, 0, &seq_ids, &qd, &kd, &vd)
+                .expect("varlen follow-up decode");
+            let dec_ref = ref_cache
+                .decode_layer_batch(&ctx, 0, &seq_ids, &qd, &kd, &vd)
+                .expect("ref follow-up decode");
+            let dec_err = max_abs_diff(
+                &dec_varlen.to_f32_vec(&ctx).expect("dec varlen f32"),
+                &dec_ref.to_f32_vec(&ctx).expect("dec ref f32"),
+            );
+            assert!(
+                dec_err < 1e-5,
+                "follow-up decode mismatch for mode {}: max_abs_err={}",
+                mode.as_str(),
+                dec_err
+            );
+        }
+    }
+
+    #[test]
+    fn test_attend_varlen_packed_layer_mixed_prefill_and_decode_matches_sequential() {
+        let ctx = ComputeContext::cpu(2).expect("cpu ctx");
+        let (h_q, h_kv, d) = (4usize, 2usize, 16usize);
+        let (seq1, seq2, seq3) = (101u64, 202u64, 303u64);
+
+        // Existing cached prefixes: seq1 has 6 tokens, seq2 has 4 tokens, seq3 is fresh (0 tokens).
+        let (q1_pre, k1_pre, v1_pre) = make_qkv(&ctx, 6, h_q, h_kv, d, 11);
+        let (q2_pre, k2_pre, v2_pre) = make_qkv(&ctx, 4, h_q, h_kv, d, 22);
+
+        // Mixed batch:
+        // - seq1: 1-token decode
+        // - seq2: 3-token chunked prefill continuation
+        // - seq3: 5-token fresh prefill
+        let (q1_step, k1_step, v1_step) = make_qkv(&ctx, 1, h_q, h_kv, d, 33);
+        let (q2_step, k2_step, v2_step) = make_qkv(&ctx, 3, h_q, h_kv, d, 44);
+        let (q3_step, k3_step, v3_step) = make_qkv(&ctx, 5, h_q, h_kv, d, 55);
+
+        let (q_packed, meta) =
+            pack_varlen_slices(&ctx, &[&q1_step, &q2_step, &q3_step]).expect("pack q");
+        let (k_packed, _) =
+            pack_varlen_slices(&ctx, &[&k1_step, &k2_step, &k3_step]).expect("pack k");
+        let (v_packed, _) =
+            pack_varlen_slices(&ctx, &[&v1_step, &v2_step, &v3_step]).expect("pack v");
+
+        let (qd_next, kd_next, vd_next) = make_qkv(&ctx, 3, h_q, h_kv, d, 66);
+
+        let modes = [
+            AttentionExecutionMode::PagedAttention {
+                block_size: 4,
+                num_blocks: 32,
+                num_splits: 2,
+            },
+            AttentionExecutionMode::FlashAttention,
+        ];
+
+        for mode in modes {
+            let spec = ServingComboSpec::new(mode, KvCompressionCodec::F32).expect("spec");
+            let mut varlen_cache =
+                ComposableKvCache::new(&ctx, spec, 1, h_kv, d).expect("varlen cache");
+            let mut ref_cache = ComposableKvCache::new(&ctx, spec, 1, h_kv, d).expect("ref cache");
+
+            for cache in [&mut varlen_cache, &mut ref_cache] {
+                cache.init_sequence(seq1);
+                cache.begin_append(seq1, 6).expect("seq1 prefill begin");
+                let _ = cache
+                    .prefill_layer(&ctx, 0, seq1, &q1_pre, &k1_pre, &v1_pre)
+                    .expect("seq1 prefill");
+
+                cache.init_sequence(seq2);
+                cache.begin_append(seq2, 4).expect("seq2 prefill begin");
+                let _ = cache
+                    .prefill_layer(&ctx, 0, seq2, &q2_pre, &k2_pre, &v2_pre)
+                    .expect("seq2 prefill");
+
+                cache.init_sequence(seq3);
+            }
+
+            // Advance varlen cache in ONE mixed packed call.
+            varlen_cache.begin_append(seq1, 1).expect("s1 begin");
+            varlen_cache.begin_append(seq2, 3).expect("s2 begin");
+            varlen_cache.begin_append(seq3, 5).expect("s3 begin");
+            let mixed_out = varlen_cache
+                .attend_varlen_packed_layer(
+                    &ctx,
+                    0,
+                    &[seq1, seq2, seq3],
+                    &meta.cu_seqlens,
+                    &q_packed,
+                    &k_packed,
+                    &v_packed,
+                )
+                .expect("attend_varlen_packed_layer mixed");
+
+            // Reference: sequential decode_layer_batch (seq1), append_prefill_layer (seq2), prefill_layer (seq3).
+            ref_cache.begin_append(seq1, 1).expect("ref s1 begin");
+            let ref_o1 = ref_cache
+                .decode_layer_batch(&ctx, 0, &[seq1], &q1_step, &k1_step, &v1_step)
+                .expect("ref seq1 decode");
+
+            ref_cache.begin_append(seq2, 3).expect("ref s2 begin");
+            let ref_o2 = ref_cache
+                .append_prefill_layer(&ctx, 0, seq2, &q2_step, &k2_step, &v2_step)
+                .expect("ref seq2 append_prefill");
+
+            ref_cache.begin_append(seq3, 5).expect("ref s3 begin");
+            let ref_o3 = ref_cache
+                .prefill_layer(&ctx, 0, seq3, &q3_step, &k3_step, &v3_step)
+                .expect("ref seq3 prefill");
+
+            let ref_packed = pack_varlen_slices(&ctx, &[&ref_o1, &ref_o2, &ref_o3])
+                .expect("pack ref mixed")
+                .0;
+
+            let err = max_abs_diff(
+                &mixed_out.to_f32_vec(&ctx).expect("mixed f32"),
+                &ref_packed.to_f32_vec(&ctx).expect("ref mixed f32"),
+            );
+            assert!(
+                err < 1e-5,
+                "mixed prefill+decode mismatch for mode {}: max_abs_err={}",
+                mode.as_str(),
+                err
+            );
+
+            assert_eq!(varlen_cache.layer_kv_seq_len(seq1, 0), 7);
+            assert_eq!(varlen_cache.layer_kv_seq_len(seq2, 0), 7);
+            assert_eq!(varlen_cache.layer_kv_seq_len(seq3, 0), 5);
+
+            // Follow-up batched decode verifies KV state equivalence across all 3 sequences.
+            for &sid in &[seq1, seq2, seq3] {
+                varlen_cache.begin_append(sid, 1).expect("begin next");
+                ref_cache.begin_append(sid, 1).expect("ref begin next");
+            }
+            let next_varlen = varlen_cache
+                .decode_layer_batch(&ctx, 0, &[seq1, seq2, seq3], &qd_next, &kd_next, &vd_next)
+                .expect("next varlen decode");
+            let next_ref = ref_cache
+                .decode_layer_batch(&ctx, 0, &[seq1, seq2, seq3], &qd_next, &kd_next, &vd_next)
+                .expect("next ref decode");
+            let next_err = max_abs_diff(
+                &next_varlen.to_f32_vec(&ctx).expect("next varlen f32"),
+                &next_ref.to_f32_vec(&ctx).expect("next ref f32"),
+            );
+            assert!(
+                next_err < 1e-5,
+                "follow-up mixed decode mismatch for mode {}: max_abs_err={}",
+                mode.as_str(),
+                next_err
+            );
+        }
+    }
+
+    #[test]
+    fn test_attend_varlen_packed_layer_rejects_duplicate_seq_ids() {
+        let ctx = ComputeContext::cpu(2).expect("cpu ctx");
+        let (h_q, h_kv, d) = (4usize, 2usize, 16usize);
+        let spec = ServingComboSpec::new(
+            AttentionExecutionMode::PagedAttention {
+                block_size: 4,
+                num_blocks: 16,
+                num_splits: 1,
+            },
+            KvCompressionCodec::F32,
+        )
+        .expect("spec");
+        let mut cache = ComposableKvCache::new(&ctx, spec, 1, h_kv, d).expect("cache");
+        cache.init_sequence(7);
+        cache.init_sequence(8);
+
+        let (q, k, v) = make_qkv(&ctx, 5, h_q, h_kv, d, 777);
+        let dup_res =
+            cache.attend_varlen_packed_layer(&ctx, 0, &[7, 8, 7], &[0, 2, 3, 5], &q, &k, &v);
+        assert!(matches!(dup_res, Err(ServeError::InvalidConfig { .. })));
+
+        // Also validate non-monotonic cu_seqlens_q and mismatched cu_seqlens_q[B].
+        let non_mono =
+            cache.attend_varlen_packed_layer(&ctx, 0, &[7, 8], &[0, 4, 2], &q, &k, &v);
+        assert!(matches!(non_mono, Err(ServeError::InvalidConfig { .. })));
+
+        let bad_total =
+            cache.attend_varlen_packed_layer(&ctx, 0, &[7, 8], &[0, 2, 4], &q, &k, &v);
+        assert!(matches!(bad_total, Err(ServeError::InvalidConfig { .. })));
+
+        let empty_seqs = cache.attend_varlen_packed_layer(&ctx, 0, &[], &[0], &q, &k, &v);
+        assert!(matches!(empty_seqs, Err(ServeError::InvalidConfig { .. })));
+    }
+
+    #[test]
+    fn test_attend_varlen_packed_layer_fallback_modes_match_sequential() {
+        let ctx = ComputeContext::cpu(2).expect("cpu ctx");
+        let (h_q, h_kv, d) = (4usize, 2usize, 16usize);
+        let (seq1, seq2) = (501u64, 502u64);
+
+        let (q1_pre, k1_pre, v1_pre) = make_qkv(&ctx, 6, h_q, h_kv, d, 111);
+        let (q1_step, k1_step, v1_step) = make_qkv(&ctx, 2, h_q, h_kv, d, 222);
+        let (q2_step, k2_step, v2_step) = make_qkv(&ctx, 5, h_q, h_kv, d, 333);
+
+        let (q_packed, meta) = pack_varlen_slices(&ctx, &[&q1_step, &q2_step]).expect("pack q");
+        let (k_packed, _) = pack_varlen_slices(&ctx, &[&k1_step, &k2_step]).expect("pack k");
+        let (v_packed, _) = pack_varlen_slices(&ctx, &[&v1_step, &v2_step]).expect("pack v");
+
+        let specs = [
+            ServingComboSpec::new(
+                AttentionExecutionMode::AttentionSink {
+                    num_sink_tokens: 2,
+                    window_size: 4,
+                    fp32_sinks: false,
+                },
+                KvCompressionCodec::F32,
+            )
+            .expect("sink spec"),
+            ServingComboSpec::new(
+                AttentionExecutionMode::PagedAttentionSink {
+                    block_size: 4,
+                    num_blocks: 32,
+                    num_splits: 1,
+                    num_sink_tokens: 2,
+                    window_size: 4,
+                },
+                KvCompressionCodec::F32,
+            )
+            .expect("paged sink spec"),
+            ServingComboSpec::new(
+                AttentionExecutionMode::PagedAttention {
+                    block_size: 4,
+                    num_blocks: 32,
+                    num_splits: 1,
+                },
+                KvCompressionCodec::Int8PerToken,
+            )
+            .expect("paged int8 spec"),
+        ];
+
+        for spec in specs {
+            let mut varlen_cache =
+                ComposableKvCache::new(&ctx, spec, 1, h_kv, d).expect("varlen cache");
+            let mut ref_cache = ComposableKvCache::new(&ctx, spec, 1, h_kv, d).expect("ref cache");
+
+            for cache in [&mut varlen_cache, &mut ref_cache] {
+                cache.init_sequence(seq1);
+                cache.begin_append(seq1, 6).expect("s1 pre");
+                let _ = cache
+                    .prefill_layer(&ctx, 0, seq1, &q1_pre, &k1_pre, &v1_pre)
+                    .expect("s1 prefill");
+                cache.init_sequence(seq2);
+            }
+
+            varlen_cache.begin_append(seq1, 2).expect("s1 step");
+            varlen_cache.begin_append(seq2, 5).expect("s2 step");
+            let packed_out = varlen_cache
+                .attend_varlen_packed_layer(
+                    &ctx,
+                    0,
+                    &[seq1, seq2],
+                    &meta.cu_seqlens,
+                    &q_packed,
+                    &k_packed,
+                    &v_packed,
+                )
+                .expect("fallback varlen");
+
+            ref_cache.begin_append(seq1, 2).expect("ref s1 step");
+            let ref_o1 = ref_cache
+                .append_prefill_layer(&ctx, 0, seq1, &q1_step, &k1_step, &v1_step)
+                .expect("ref s1 append");
+            ref_cache.begin_append(seq2, 5).expect("ref s2 step");
+            let ref_o2 = ref_cache
+                .prefill_layer(&ctx, 0, seq2, &q2_step, &k2_step, &v2_step)
+                .expect("ref s2 prefill");
+            let ref_packed = pack_varlen_slices(&ctx, &[&ref_o1, &ref_o2])
+                .expect("pack ref")
+                .0;
+
+            let err = max_abs_diff(
+                &packed_out.to_f32_vec(&ctx).expect("packed f32"),
+                &ref_packed.to_f32_vec(&ctx).expect("ref f32"),
+            );
+            assert!(
+                err < 1e-5,
+                "fallback mismatch for {}: max_abs_err={}",
+                spec.label(),
+                err
+            );
+        }
+    }
 }

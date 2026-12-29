@@ -101,6 +101,7 @@ pub mod kv_compress_ops;
 pub mod multimodal_frontier_ops;
 pub mod optim_ops;
 pub mod rng;
+pub mod rope_scaling;
 pub mod serving_attn;
 pub mod special_domain_ops;
 pub mod specialized_ops;
@@ -110,6 +111,7 @@ pub mod tensor_core_ops;
 pub mod turboquant;
 pub mod typed_tensor;
 pub mod universal_ops;
+pub mod varlen_pack;
 pub mod vision_ext_ops;
 
 pub use allocator::{CachingAllocator, PooledBuffer};
@@ -262,6 +264,10 @@ pub use rng::{
     randint_vec, randn_like, randn_philox, randn_tensor, sample_categorical_probs_f64,
     sample_gumbel_max_logits, sample_logit_normal_timesteps, sample_lossless_residual_f64,
 };
+pub use rope_scaling::{
+    rope_scaled_varlen_bwd, rope_scaled_varlen_fwd, yarn_get_mscale, RopeFreqTable,
+    RopeScalingConfig,
+};
 pub use tensor_core_ops::{
     argmax_dim, argmin_dim, binary_broadcast, binary_broadcast_bwd, cat_dim, cmp_broadcast, cumsum_dim,
     flip, gather_dim, index_select, index_select_bwd, logsumexp_dim, logsumexp_dim_bwd, masked_fill,
@@ -276,6 +282,10 @@ pub use universal_ops::{
     conv1d_bwd, conv2d, conv2d_bwd, dropout, gcn_aggregate, gcn_aggregate_bwd, groupnorm,
     groupnorm_bwd, huber_loss_fwd_bwd, kl_div_fwd_bwd, l1_loss_fwd_bwd, layernorm, layernorm_bwd,
     lif_step, lif_step_bwd, max_pool2d, max_pool2d_bwd, mse_loss_fwd_bwd, mul, sub,
+};
+pub use varlen_pack::{
+    gather_varlen_indices, gather_varlen_last_tokens, pack_varlen_f32, pack_varlen_slices,
+    unpack_varlen_f32, VarlenCuSeqlensMeta,
 };
 pub use vision_ext_ops::{
     grouped_dropout, interpolate_2d, interpolate_2d_bwd, pad_2d, pad_2d_bwd,

@@ -43,7 +43,8 @@ pub use crate::core::sched::{
     monotonic_now_ns, AdmissionRequest, AsyncWakeHandle, ContinuousBatchScheduler, DecodeStepItem,
     EngineCoreQueue, PreemptionActionItem, PreemptionCandidate, PreemptionCoordinator,
     PreemptionPolicy, PrefillChunkItem, RemoteKvAdmitItem, ReqId, RequestId, SeqExecPhase, SeqId,
-    ServeError, ServeResult, StepSchedulePlan, TokenBudgetPlanner, WaitOutcome,
+    ServeError, ServeResult, StepSchedulePlan, TokenBudgetPlanner, VarlenBatchPacker,
+    VarlenPackedBatch, VarlenSeqSlot, VarlenSequenceInput, VarlenSlotKind, WaitOutcome,
 };
 pub use crate::core::state_and_online::{
     HybridSequenceState, OnlineSeqRecord, OnlineSequenceStateTable, OnlineSubgraphRecSysHook,

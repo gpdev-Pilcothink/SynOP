@@ -1,9 +1,9 @@
 use synop_compute::{
-    ActivationOp, ComputeResult, DenseTensor, activation, adaptive_avg_pool2d, add, add_bias,
-    avg_pool2d, batchnorm2d, bce_with_logits_fwd_bwd, cast_bf16_to_f32, cast_f32_to_bf16, conv1d,
-    conv2d, cross_entropy_fwd_bwd, dropout, embedding, groupnorm, huber_loss_fwd_bwd,
+    ActivationOp, ComputeResult, DenseTensor, RopeFreqTable, activation, adaptive_avg_pool2d, add,
+    add_bias, avg_pool2d, batchnorm2d, bce_with_logits_fwd_bwd, cast_bf16_to_f32, cast_f32_to_bf16,
+    conv1d, conv2d, cross_entropy_fwd_bwd, dropout, embedding, groupnorm, huber_loss_fwd_bwd,
     kl_div_fwd_bwd, l1_loss_fwd_bwd, layernorm, matmul_ex, max_pool2d, mse_loss_fwd_bwd, mul,
-    rmsnorm, rope, scale_f32, sdpa, softmax, sub, swiglu, transpose_12,
+    rmsnorm, rope, rope_scaled_varlen_fwd, scale_f32, sdpa, softmax, sub, swiglu, transpose_12,
 };
 use synop_dtype::ScalarDType;
 use synop_opschema::PrecisionPolicy;
@@ -132,6 +132,28 @@ impl Tape {
                 x: x.id,
                 theta,
                 pos_offset,
+            },
+        ))
+    }
+
+    /// Scaled long-context RoPE (YaRN / NTK / DynamicNTK / Llama3 / LongRoPE) with arbitrary
+    /// `position_ids` on 3D packed ragged `[total_tokens, H, D]` or 4D batched `[B, H, S, D]`.
+    pub fn rope_scaled_varlen(
+        &mut self,
+        x: &TrackedTensor,
+        position_ids: &[i32],
+        freq_table: &RopeFreqTable,
+        interleaved: bool,
+    ) -> ComputeResult<TrackedTensor> {
+        let out = rope_scaled_varlen_fwd(&self.ctx, &x.data, position_ids, freq_table, interleaved)?;
+        Ok(self.push(
+            out,
+            x.requires_grad,
+            OpRecord::RopeScaledVarlen {
+                x: x.id,
+                position_ids: position_ids.to_vec(),
+                freq_table: freq_table.clone(),
+                interleaved,
             },
         ))
     }
@@ -578,5 +600,118 @@ impl Tape {
             x.requires_grad,
             OpRecord::AdaptiveAvgPool2d { x: x.id, in_dims },
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use synop_compute::{ComputeContext, DenseTensor, RopeFreqTable, RopeScalingConfig};
+
+    use super::*;
+
+    fn deterministic_vec(n: usize, seed: u64) -> Vec<f32> {
+        let mut s = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let u = ((s >> 33) as u32) as f32 / (u32::MAX as f32);
+            out.push(u * 2.0 - 1.0);
+        }
+        out
+    }
+
+    #[test]
+    fn rope_scaled_varlen_autograd_matches_finite_diff() {
+        let ctx = ComputeContext::cpu(2).unwrap();
+        let position_ids = [0i32, 1, 2, 0, 1];
+        let shape = [5i64, 2, 8];
+        let numel = 5 * 2 * 8;
+        let x_data = deterministic_vec(numel, 777);
+        let dy_data = deterministic_vec(numel, 888);
+
+        let yarn_cfg = RopeScalingConfig::yarn(4.0, 4096);
+        let cases = [
+            ("YaRN_full_neox", 8usize, false),
+            ("YaRN_full_interleaved", 8usize, true),
+            ("YaRN_partial_neox", 4usize, false),
+            ("YaRN_partial_interleaved", 4usize, true),
+        ];
+
+        for (label, rotary_dim, interleaved) in cases {
+            let freq_table = RopeFreqTable::build(10_000.0, rotary_dim, &yarn_cfg, 16384).unwrap();
+
+            let mut tape = Tape::new(ctx.clone());
+            let x_leaf = tape.leaf(DenseTensor::from_f32_slice(&ctx, &shape, &x_data).unwrap(), true);
+            let y_node = tape
+                .rope_scaled_varlen(&x_leaf, &position_ids, &freq_table, interleaved)
+                .unwrap();
+
+            let dy_t = DenseTensor::from_f32_slice(&ctx, &shape, &dy_data).unwrap();
+            let grads = tape.backward(&y_node, dy_t.clone()).unwrap();
+            let dx_backward = grads.get(&x_leaf).unwrap().to_f32_vec(&ctx).unwrap();
+
+            // Also verify Tape::grad reachability pruning path produces identical gradient
+            let grad_api = tape
+                .grad(&[&y_node], &[dy_t], &[&x_leaf], false)
+                .unwrap()
+                .remove(0)
+                .unwrap()
+                .to_f32_vec(&ctx)
+                .unwrap();
+            assert_eq!(dx_backward, grad_api);
+
+            let eps = 1e-3_f32;
+            let mut max_err = 0.0_f32;
+            for i in 0..numel {
+                let mut xp = x_data.clone();
+                let mut xm = x_data.clone();
+                xp[i] += eps;
+                xm[i] -= eps;
+
+                let mut tp = Tape::new(ctx.clone());
+                let lp_in = tp.leaf(DenseTensor::from_f32_slice(&ctx, &shape, &xp).unwrap(), false);
+                let yp = tp
+                    .rope_scaled_varlen(&lp_in, &position_ids, &freq_table, interleaved)
+                    .unwrap()
+                    .data()
+                    .to_f32_vec(&ctx)
+                    .unwrap();
+
+                let mut tm = Tape::new(ctx.clone());
+                let lm_in = tm.leaf(DenseTensor::from_f32_slice(&ctx, &shape, &xm).unwrap(), false);
+                let ym = tm
+                    .rope_scaled_varlen(&lm_in, &position_ids, &freq_table, interleaved)
+                    .unwrap()
+                    .data()
+                    .to_f32_vec(&ctx)
+                    .unwrap();
+
+                let lp: f64 = yp
+                    .iter()
+                    .zip(dy_data.iter())
+                    .map(|(&y, &g)| (y as f64) * (g as f64))
+                    .sum();
+                let lm: f64 = ym
+                    .iter()
+                    .zip(dy_data.iter())
+                    .map(|(&y, &g)| (y as f64) * (g as f64))
+                    .sum();
+                let num_grad = ((lp - lm) / (2.0 * eps as f64)) as f32;
+                let err = (dx_backward[i] - num_grad).abs();
+                if err > max_err {
+                    max_err = err;
+                }
+            }
+            println!(
+                "[synop-math Tape::rope_scaled_varlen FD] {:26} | max_err={:.2e}",
+                label, max_err
+            );
+            assert!(
+                max_err < 1e-4,
+                "{} Tape::rope_scaled_varlen FD error {} >= 1e-4",
+                label,
+                max_err
+            );
+        }
     }
 }

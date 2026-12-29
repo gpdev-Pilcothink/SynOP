@@ -3,7 +3,7 @@
 //! Cleanly separated Layer-6 modules with zero external crates:
 //! - [`core`]: Domain-agnostic training configuration, callbacks, checkpointing, grad accumulation & numeric guards
 //! - [`runtime`]: Shared weight-sync resharding (`synop-dist`), serving rollout bridges & LoRA/reference adapters
-//! - [`supervised`]: Pure supervised fine-tuning (`SftTrainer`, `sft_masked_ce_loss`)
+//! - [`supervised`]: Pure supervised fine-tuning (`SftTrainer`, `sft_masked_ce_loss`) and long-context length adaptation (`ContextExtensionCurriculum`, `DocumentPackedBatch`, `ContextExtensionTrainer`)
 //! - [`alignment`]: Offline preference optimization & reward modeling (`DpoTrainer`, `RewardTrainer`, `DiffusionDpoTrainer`, `AudioLmDpoTrainer`)
 //! - [`distill`]: Knowledge/elastic-depth/diffusion/flow/video/world/audio distillation & direct differentiable fine-tuning (`OpdTrainer`, `DepthDistillationTrainer`, `DmdTrainer`, `ScmTrainer`, `MeanFlowTrainer`, `ShortcutScfmTrainer`, `AudioLmOpdTrainer`, `OfflineStreamingConsistencyTrainer`, `SelfForcingVideoTrainer`, `CausVidWorldDistillTrainer`, `ReflTrainer`)
 //! - [`rl`]: Pure Reinforcement Learning ONLY (on-policy PG, cascade RL, flow/video/audio GRPO, off-policy value/AC, robotics flow RL, model-based world RL)
@@ -67,4 +67,10 @@ pub use crate::rl::trainers::robotics::{
     FlowQlearningConfig, FlowQlearningTrainer, FqlBatchReport, FqlStepInput, FqlStepOutput,
     ReinFlowConfig, ReinFlowGroupReport, ReinFlowStepOutput, ReinFlowTrainer,
     ReinFlowTrajectoryInput,
+};
+pub use crate::supervised::context_extension::{
+    pack_documents_for_length_adaptation, ContextExtensionConfig, ContextExtensionCurriculum,
+    ContextExtensionOptimizerKind, ContextExtensionStage, ContextExtensionStepMetrics,
+    ContextExtensionTrainer, DocumentPackedBatch, ATTENTION_MASK_BLOCKED, IGNORE_INDEX,
+    IGNORE_INDEX_U32,
 };

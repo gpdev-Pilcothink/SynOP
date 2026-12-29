@@ -1,7 +1,7 @@
 use synop_compute::{
     ActivationOp, AelifParams, BinaryBroadcastOp, ComputeContext, ComputeError, ComputeResult,
-    DenseTensor, HashGridConfig, InterpolateMode, MutKey, PadMode, SurrogateGradKind,
-    TensorMutAssign, UnaryMathOp, VoxelRulebook, add,
+    DenseTensor, HashGridConfig, InterpolateMode, MutKey, PadMode, RopeFreqTable,
+    SurrogateGradKind, TensorMutAssign, UnaryMathOp, VoxelRulebook, add,
 };
 #[cfg(doc)]
 use super::Tape;
@@ -69,6 +69,12 @@ pub(super) enum OpRecord {
         x: NodeId,
         theta: f32,
         pos_offset: usize,
+    },
+    RopeScaledVarlen {
+        x: NodeId,
+        position_ids: Vec<i32>,
+        freq_table: RopeFreqTable,
+        interleaved: bool,
     },
     Softmax {
         x: NodeId,

@@ -22,6 +22,7 @@ impl OpRecord {
             OpRecord::Reshape { x, .. }
             | OpRecord::Transpose12 { x }
             | OpRecord::Rope { x, .. }
+            | OpRecord::RopeScaledVarlen { x, .. }
             | OpRecord::Softmax { x, .. }
             | OpRecord::Scale { x, .. }
             | OpRecord::Activation { x, .. }

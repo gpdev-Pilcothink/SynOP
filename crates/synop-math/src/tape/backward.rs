@@ -3,7 +3,8 @@ use synop_compute::{
     aelif_step_bwd, avg_pool2d_bwd, batchnorm2d_bwd, bias_bwd, cast_bf16_to_f32, cast_f32_to_bf16,
     conv1d_bwd, conv2d_bwd, dropout, embedding_bwd, gcn_aggregate_bwd, groupnorm_bwd,
     layernorm_bwd, lif_step_bwd, matmul_ex, max_pool2d_bwd, mul, rmsnorm_bwd, rope_bwd,
-    scale_f32, sdpa_bwd, softmax_bwd, sub, swiglu_bwd, transpose_12, zero_f32,
+    rope_scaled_varlen_bwd, scale_f32, sdpa_bwd, softmax_bwd, sub, swiglu_bwd, transpose_12,
+    zero_f32,
 };
 use synop_dtype::ScalarDType;
 use synop_opschema::PrecisionPolicy;
@@ -433,6 +434,23 @@ impl Tape {
                 } => {
                     if self.nodes[x.0].requires_grad {
                         let dx = rope_bwd(&self.ctx, &dy, *theta, *pos_offset)?;
+                        store.accumulate(&self.ctx, *x, dx)?;
+                    }
+                }
+                OpRecord::RopeScaledVarlen {
+                    x,
+                    position_ids,
+                    freq_table,
+                    interleaved,
+                } => {
+                    if self.nodes[x.0].requires_grad {
+                        let dx = rope_scaled_varlen_bwd(
+                            &self.ctx,
+                            &dy,
+                            position_ids,
+                            freq_table,
+                            *interleaved,
+                        )?;
                         store.accumulate(&self.ctx, *x, dx)?;
                     }
                 }
