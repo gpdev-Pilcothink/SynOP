@@ -4,6 +4,8 @@
 //!   GQA + sliding window + Gemma logit soft-capping + on-the-fly INT8/FP8 KV dequantization)
 //! - `cpu_flash_attn_varlen` (Zero-padding ragged `cu_seqlens_q`/`cu_seqlens_k` FlashAttention
 //!   for Continuous Batching, Mixed Chunked Prefill+Decode, and H-Net dynamic chunks)
+//! - `cpu_flash_attn_varlen_bwd` ($O(T)$-memory FlashAttention-2 Varlen Backward with GQA,
+//!   bottom-right causal alignment, sliding window, and optional `logit_softcap`)
 //! - `cpu_cascade_merge_lse` (Exact 2-stage FlashAttention-2 shared-prefix LSE merge)
 //! - `cpu_absorbed_mla_paged` (DeepSeek Absorbed MLA directly over paged compressed `c_KV` latents)
 
@@ -527,6 +529,267 @@ pub fn cpu_flash_attn_varlen(
             }
         },
     );
+    Ok(())
+}
+
+/// CPU $O(T)$-memory FlashAttention-2 Varlen Backward (`dq[total_q, H_q, D]`,
+/// `dk/dv[total_k, H_kv, D]`) matching [`cpu_flash_attn_varlen`] across GQA, bottom-right causal
+/// alignment, sliding window, and optional `logit_softcap`.
+///
+/// Accumulates in `f64` internally for numerical accuracy and writes `F32` outputs with zero
+/// `[T, T]` score/probability matrix materialization.
+#[allow(clippy::too_many_arguments)]
+pub fn cpu_flash_attn_varlen_bwd(
+    cpu: &CpuDevice,
+    dout: &DenseTensor,
+    q: &DenseTensor,
+    k: &DenseTensor,
+    v: &DenseTensor,
+    out: &DenseTensor,
+    lse: &DenseTensor,
+    cu_seqlens_q: &DenseTensor,
+    cu_seqlens_k: &DenseTensor,
+    params: &VarlenFlashAttnParams,
+    dq: &mut DenseTensor,
+    dk: &mut DenseTensor,
+    dv: &mut DenseTensor,
+) -> ComputeResult<()> {
+    let qd = q.dims();
+    let (total_q, h_q, head_dim) = (qd[0], qd[1], qd[2]);
+    let kd = k.dims();
+    let (total_k, h_kv) = (kd[0], kd[1]);
+    let group = h_q / h_kv;
+    let cu_q = read_i32_vec(cu_seqlens_q)?;
+    let cu_k = read_i32_vec(cu_seqlens_k)?;
+    if cu_q.len() < 2 || cu_q.len() != cu_k.len() {
+        return Err(ComputeError::InvalidArgument(
+            "cu_seqlens_q and cu_seqlens_k length mismatch",
+        ));
+    }
+    let batch = cu_q.len() - 1;
+    for bi in 0..batch {
+        if cu_q[bi] < 0
+            || cu_q[bi + 1] < cu_q[bi]
+            || cu_k[bi] < 0
+            || cu_k[bi + 1] < cu_k[bi]
+        {
+            return Err(ComputeError::InvalidArgument(
+                "cu_seqlens_q and cu_seqlens_k must be non-negative and non-decreasing",
+            ));
+        }
+    }
+    if (cu_q[batch] as usize) > total_q || (cu_k[batch] as usize) > total_k {
+        return Err(ComputeError::InvalidArgument(
+            "cu_seqlens exceeds total_q or total_k",
+        ));
+    }
+
+    let dos = dout.as_host_f32()?;
+    let qs = q.as_host_f32()?;
+    let ks = k.as_host_f32()?;
+    let vs = v.as_host_f32()?;
+    let os = out.as_host_f32()?;
+    let ls = lse.as_host_f32()?;
+
+    let scale_f64 = params.scale as f64;
+    let is_causal = params.is_causal;
+    let softcap_f64 = params.logit_softcap.filter(|&c| c > 0.0).map(|c| c as f64);
+    let sw = params.sliding_window;
+
+    // Precompute O(T) token metadata for flat race-free parallel dispatch
+    let mut q_meta = vec![(usize::MAX, 0usize); total_q];
+    let mut k_meta = vec![(usize::MAX, 0usize); total_k];
+    for bi in 0..batch {
+        let q0 = cu_q[bi] as usize;
+        let q1 = (cu_q[bi + 1] as usize).min(total_q);
+        for (offset, slot) in q_meta[q0..q1].iter_mut().enumerate() {
+            *slot = (bi, offset);
+        }
+        let k0 = cu_k[bi] as usize;
+        let k1 = (cu_k[bi + 1] as usize).min(total_k);
+        for (offset, slot) in k_meta[k0..k1].iter_mut().enumerate() {
+            *slot = (bi, offset);
+        }
+    }
+
+    // Stage 1: D_{i, h_q} = sum_d dO_{i, h_q, d} * O_{i, h_q, d} (O(total_q * H_q) memory)
+    let total_th = total_q * h_q;
+    let mut delta = vec![0.0f64; total_th];
+    cpu.pool().parallel_for_chunks_mut(&mut delta, 1, 32, |th, slot| {
+        let off = th * head_dim;
+        let mut acc = 0.0f64;
+        for d in 0..head_dim {
+            acc += (dos[off + d] as f64) * (os[off + d] as f64);
+        }
+        slot[0] = acc;
+    });
+
+    // Stage 2: dQ (parallel over (tok, h_q))
+    let dqs = dq.as_host_f32_mut()?;
+    cpu.pool().parallel_for_chunks_mut(
+        &mut dqs[..total_th * head_dim],
+        head_dim,
+        8,
+        |th, dq_row| {
+            let tok = th / h_q;
+            let hi = th % h_q;
+            let kv_hi = hi / group;
+            let (bi, local_q) = q_meta[tok];
+            if bi == usize::MAX {
+                dq_row.fill(0.0);
+                return;
+            }
+            let lse_val = ls[th];
+            if !lse_val.is_finite() || lse_val <= -1.0e37f32 {
+                dq_row.fill(0.0);
+                return;
+            }
+            let lse_f64 = lse_val as f64;
+            let d_val = delta[th];
+
+            let q_len = (cu_q[bi + 1] - cu_q[bi]) as usize;
+            let k_start = cu_k[bi] as usize;
+            let k_len = (cu_k[bi + 1] - cu_k[bi]) as usize;
+
+            let max_k = if is_causal {
+                let shift = k_len.saturating_sub(q_len);
+                (local_q + shift + 1).min(k_len)
+            } else {
+                k_len
+            };
+            let min_k = match sw {
+                Some(w) if w > 0 && max_k > w => max_k - w,
+                _ => 0,
+            };
+
+            let q_off = th * head_dim;
+            let mut dq_acc = [0.0f64; 256];
+
+            for lk in min_k..max_k {
+                let k_tok = k_start + lk;
+                let k_off = (k_tok * h_kv + kv_hi) * head_dim;
+                let mut dot = 0.0f64;
+                let mut dp = 0.0f64;
+                for d in 0..head_dim {
+                    dot += (qs[q_off + d] as f64) * (ks[k_off + d] as f64);
+                    dp += (dos[q_off + d] as f64) * (vs[k_off + d] as f64);
+                }
+                let raw = dot * scale_f64;
+                let (score, ds_draw) = match softcap_f64 {
+                    Some(cap) => {
+                        let t = (raw / cap).tanh();
+                        (cap * t, 1.0 - t * t)
+                    }
+                    None => (raw, 1.0),
+                };
+                let p = (score - lse_f64).exp();
+                let ds = p * (dp - d_val);
+                let ds_raw = ds * ds_draw * scale_f64;
+                for d in 0..head_dim {
+                    dq_acc[d] += ds_raw * (ks[k_off + d] as f64);
+                }
+            }
+
+            for d in 0..head_dim {
+                dq_row[d] = dq_acc[d] as f32;
+            }
+        },
+    );
+
+    // Stage 3: dK & dV (parallel over (k_tok, h_kv), looping over GQA group & valid local_q)
+    let total_kh = total_k * h_kv;
+    let dks = dk.as_host_f32_mut()?;
+    let dvs = dv.as_host_f32_mut()?;
+    cpu.pool().parallel_for_2_chunks_mut(
+        &mut dks[..total_kh * head_dim],
+        head_dim,
+        &mut dvs[..total_kh * head_dim],
+        head_dim,
+        8,
+        |kh, dk_row, dv_row| {
+            let k_tok = kh / h_kv;
+            let kv_hi = kh % h_kv;
+            let (bi, lk) = k_meta[k_tok];
+            if bi == usize::MAX {
+                dk_row.fill(0.0);
+                dv_row.fill(0.0);
+                return;
+            }
+            let q_start = cu_q[bi] as usize;
+            let q_len = (cu_q[bi + 1] - cu_q[bi]) as usize;
+            let k_len = (cu_k[bi + 1] - cu_k[bi]) as usize;
+
+            let (q_min, q_max) = if is_causal {
+                let shift = k_len.saturating_sub(q_len);
+                let q_lo = lk.saturating_sub(shift).min(q_len);
+                let q_hi = match sw {
+                    Some(w) if w > 0 && k_len > w && lk < k_len - w => {
+                        (lk + w).saturating_sub(shift).min(q_len)
+                    }
+                    _ => q_len,
+                };
+                (q_lo, q_hi)
+            } else {
+                let min_k = match sw {
+                    Some(w) if w > 0 && k_len > w => k_len - w,
+                    _ => 0,
+                };
+                if lk >= min_k {
+                    (0, q_len)
+                } else {
+                    (0, 0)
+                }
+            };
+
+            let k_off = kh * head_dim;
+            let mut dk_acc = [0.0f64; 256];
+            let mut dv_acc = [0.0f64; 256];
+            let hi_start = kv_hi * group;
+            let hi_end = hi_start + group;
+
+            for hi in hi_start..hi_end {
+                for lq in q_min..q_max {
+                    let q_tok = q_start + lq;
+                    let th = q_tok * h_q + hi;
+                    let lse_val = ls[th];
+                    if !lse_val.is_finite() || lse_val <= -1.0e37f32 {
+                        continue;
+                    }
+                    let lse_f64 = lse_val as f64;
+                    let d_val = delta[th];
+                    let q_off = th * head_dim;
+
+                    let mut dot = 0.0f64;
+                    let mut dp = 0.0f64;
+                    for d in 0..head_dim {
+                        dot += (qs[q_off + d] as f64) * (ks[k_off + d] as f64);
+                        dp += (dos[q_off + d] as f64) * (vs[k_off + d] as f64);
+                    }
+                    let raw = dot * scale_f64;
+                    let (score, ds_draw) = match softcap_f64 {
+                        Some(cap) => {
+                            let t = (raw / cap).tanh();
+                            (cap * t, 1.0 - t * t)
+                        }
+                        None => (raw, 1.0),
+                    };
+                    let p = (score - lse_f64).exp();
+                    let ds = p * (dp - d_val);
+                    let ds_raw = ds * ds_draw * scale_f64;
+                    for d in 0..head_dim {
+                        dk_acc[d] += ds_raw * (qs[q_off + d] as f64);
+                        dv_acc[d] += p * (dos[q_off + d] as f64);
+                    }
+                }
+            }
+
+            for d in 0..head_dim {
+                dk_row[d] = dk_acc[d] as f32;
+                dv_row[d] = dv_acc[d] as f32;
+            }
+        },
+    );
+
     Ok(())
 }
 

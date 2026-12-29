@@ -326,6 +326,251 @@ __global__ void synop_flash_attn_varlen_fwd(
     lse_out[th] = (l_val > 0.0f) ? (m_val + logf(l_val)) : -1.0e38f;
 }
 
+// 5b. FlashAttention-2 Varlen Backward Stage 1: D_i = sum_d dO_{i,h,d} * O_{i,h,d}
+__global__ void synop_flash_attn_varlen_bwd_delta(
+    const float* __restrict__ dout,
+    const float* __restrict__ out,
+    float* __restrict__ delta,
+    unsigned long long total_th,
+    unsigned long long head_dim
+) {
+    unsigned long long th = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (th >= total_th) return;
+    unsigned long long off = th * head_dim;
+    float acc = 0.0f;
+    for (unsigned long long d = 0; d < head_dim; ++d) {
+        acc = fmaf(dout[off + d], out[off + d], acc);
+    }
+    delta[th] = acc;
+}
+
+// 5c. FlashAttention-2 Varlen Backward Stage 2: dQ (parallel over (tok, h_q), zero atomics, O(T) memory)
+__global__ void synop_flash_attn_varlen_bwd_dq(
+    const float* __restrict__ dout,
+    const float* __restrict__ q,
+    const float* __restrict__ k,
+    const float* __restrict__ v,
+    const float* __restrict__ lse,
+    const float* __restrict__ delta,
+    const int* __restrict__ cu_seqlens_q,
+    const int* __restrict__ cu_seqlens_k,
+    float* __restrict__ dq,
+    unsigned long long batch,
+    unsigned long long total_q,
+    unsigned long long h_q,
+    unsigned long long h_kv,
+    unsigned long long head_dim,
+    unsigned long long is_causal,
+    unsigned long long sliding_window,
+    unsigned long long scale_bits,
+    unsigned long long softcap_bits
+) {
+    unsigned long long th = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (th >= total_q * h_q) return;
+
+    unsigned long long tok = th / h_q;
+    unsigned long long hi  = th % h_q;
+    unsigned long long kv_hi = hi / (h_q / h_kv);
+    unsigned long long q_off = th * head_dim;
+
+    if (tok >= (unsigned long long)cu_seqlens_q[batch]) {
+        for (unsigned long long d = 0; d < head_dim; ++d) dq[q_off + d] = 0.0f;
+        return;
+    }
+
+    float lse_val = lse[th];
+    if (!isfinite(lse_val) || lse_val <= -1.0e37f) {
+        for (unsigned long long d = 0; d < head_dim; ++d) dq[q_off + d] = 0.0f;
+        return;
+    }
+
+    // Binary search batch index from cu_seqlens_q[0..=batch]
+    unsigned long long lo = 0ULL, hi_b = batch;
+    while (lo + 1ULL < hi_b) {
+        unsigned long long mid = (lo + hi_b) >> 1;
+        if ((unsigned long long)cu_seqlens_q[mid] <= tok) lo = mid;
+        else hi_b = mid;
+    }
+    unsigned long long bi = lo;
+    unsigned long long q0 = (unsigned long long)cu_seqlens_q[bi];
+    unsigned long long q_len = (unsigned long long)(cu_seqlens_q[bi + 1] - cu_seqlens_q[bi]);
+    unsigned long long local_q = tok - q0;
+    unsigned long long k_start = (unsigned long long)cu_seqlens_k[bi];
+    unsigned long long k_len   = (unsigned long long)(cu_seqlens_k[bi + 1] - cu_seqlens_k[bi]);
+
+    unsigned long long max_k = k_len;
+    if (is_causal != 0ULL) {
+        unsigned long long shift = (k_len > q_len) ? (k_len - q_len) : 0ULL;
+        unsigned long long lim = local_q + shift + 1ULL;
+        if (lim < max_k) max_k = lim;
+    }
+    unsigned long long min_k = (sliding_window > 0ULL && max_k > sliding_window) ? (max_k - sliding_window) : 0ULL;
+
+    float scale = __uint_as_float((unsigned int)scale_bits);
+    float softcap = __uint_as_float((unsigned int)softcap_bits);
+    float d_val = delta[th];
+
+    float q_reg[256], do_reg[256], dq_acc[256];
+    for (unsigned long long d = 0; d < head_dim; ++d) {
+        q_reg[d] = q[q_off + d];
+        do_reg[d] = dout[q_off + d];
+        dq_acc[d] = 0.0f;
+    }
+
+    for (unsigned long long lk = min_k; lk < max_k; ++lk) {
+        unsigned long long k_off = ((k_start + lk) * h_kv + kv_hi) * head_dim;
+        float dot = 0.0f;
+        float dp = 0.0f;
+        for (unsigned long long d = 0; d < head_dim; ++d) {
+            dot = fmaf(q_reg[d], k[k_off + d], dot);
+            dp  = fmaf(do_reg[d], v[k_off + d], dp);
+        }
+        float raw = dot * scale;
+        float score = raw;
+        float ds_draw = 1.0f;
+        if (softcap > 0.0f) {
+            float t = tanhf(raw / softcap);
+            score = softcap * t;
+            ds_draw = 1.0f - t * t;
+        }
+        float p = expf(score - lse_val);
+        float ds_raw = p * (dp - d_val) * ds_draw * scale;
+        for (unsigned long long d = 0; d < head_dim; ++d) {
+            dq_acc[d] = fmaf(ds_raw, k[k_off + d], dq_acc[d]);
+        }
+    }
+
+    for (unsigned long long d = 0; d < head_dim; ++d) {
+        dq[q_off + d] = dq_acc[d];
+    }
+}
+
+// 5d. FlashAttention-2 Varlen Backward Stage 3: dK, dV (parallel over (k_tok, h_kv), zero atomics, O(T) memory)
+__global__ void synop_flash_attn_varlen_bwd_dkv(
+    const float* __restrict__ dout,
+    const float* __restrict__ q,
+    const float* __restrict__ k,
+    const float* __restrict__ v,
+    const float* __restrict__ lse,
+    const float* __restrict__ delta,
+    const int* __restrict__ cu_seqlens_q,
+    const int* __restrict__ cu_seqlens_k,
+    float* __restrict__ dk,
+    float* __restrict__ dv,
+    unsigned long long batch,
+    unsigned long long total_k,
+    unsigned long long h_q,
+    unsigned long long h_kv,
+    unsigned long long head_dim,
+    unsigned long long is_causal,
+    unsigned long long sliding_window,
+    unsigned long long scale_bits,
+    unsigned long long softcap_bits
+) {
+    unsigned long long kh = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (kh >= total_k * h_kv) return;
+
+    unsigned long long k_tok = kh / h_kv;
+    unsigned long long kv_hi = kh % h_kv;
+    unsigned long long k_off = kh * head_dim;
+
+    if (k_tok >= (unsigned long long)cu_seqlens_k[batch]) {
+        for (unsigned long long d = 0; d < head_dim; ++d) {
+            dk[k_off + d] = 0.0f;
+            dv[k_off + d] = 0.0f;
+        }
+        return;
+    }
+
+    // Binary search batch index from cu_seqlens_k[0..=batch]
+    unsigned long long lo = 0ULL, hi_b = batch;
+    while (lo + 1ULL < hi_b) {
+        unsigned long long mid = (lo + hi_b) >> 1;
+        if ((unsigned long long)cu_seqlens_k[mid] <= k_tok) lo = mid;
+        else hi_b = mid;
+    }
+    unsigned long long bi = lo;
+    unsigned long long q_start = (unsigned long long)cu_seqlens_q[bi];
+    unsigned long long q_len   = (unsigned long long)(cu_seqlens_q[bi + 1] - cu_seqlens_q[bi]);
+    unsigned long long k_start = (unsigned long long)cu_seqlens_k[bi];
+    unsigned long long k_len   = (unsigned long long)(cu_seqlens_k[bi + 1] - cu_seqlens_k[bi]);
+    unsigned long long lk = k_tok - k_start;
+
+    unsigned long long q_min = 0ULL;
+    unsigned long long q_max = 0ULL;
+    if (is_causal != 0ULL) {
+        unsigned long long shift = (k_len > q_len) ? (k_len - q_len) : 0ULL;
+        q_min = (lk > shift) ? (lk - shift) : 0ULL;
+        if (q_min > q_len) q_min = q_len;
+        if (sliding_window > 0ULL && k_len > sliding_window && lk < (k_len - sliding_window)) {
+            unsigned long long lim = lk + sliding_window;
+            q_max = (lim > shift) ? (lim - shift) : 0ULL;
+            if (q_max > q_len) q_max = q_len;
+        } else {
+            q_max = q_len;
+        }
+    } else {
+        unsigned long long min_k = (sliding_window > 0ULL && k_len > sliding_window) ? (k_len - sliding_window) : 0ULL;
+        if (lk >= min_k) {
+            q_min = 0ULL;
+            q_max = q_len;
+        } else {
+            q_min = 0ULL;
+            q_max = 0ULL;
+        }
+    }
+
+    float scale = __uint_as_float((unsigned int)scale_bits);
+    float softcap = __uint_as_float((unsigned int)softcap_bits);
+    unsigned long long group = h_q / h_kv;
+    unsigned long long hi_start = kv_hi * group;
+    unsigned long long hi_end = hi_start + group;
+
+    float k_reg[256], v_reg[256], dk_acc[256], dv_acc[256];
+    for (unsigned long long d = 0; d < head_dim; ++d) {
+        k_reg[d] = k[k_off + d];
+        v_reg[d] = v[k_off + d];
+        dk_acc[d] = 0.0f;
+        dv_acc[d] = 0.0f;
+    }
+
+    for (unsigned long long hi = hi_start; hi < hi_end; ++hi) {
+        for (unsigned long long lq = q_min; lq < q_max; ++lq) {
+            unsigned long long th = (q_start + lq) * h_q + hi;
+            float lse_val = lse[th];
+            if (!isfinite(lse_val) || lse_val <= -1.0e37f) continue;
+            float d_val = delta[th];
+            unsigned long long q_off = th * head_dim;
+
+            float dot = 0.0f;
+            float dp = 0.0f;
+            for (unsigned long long d = 0; d < head_dim; ++d) {
+                dot = fmaf(q[q_off + d], k_reg[d], dot);
+                dp  = fmaf(dout[q_off + d], v_reg[d], dp);
+            }
+            float raw = dot * scale;
+            float score = raw;
+            float ds_draw = 1.0f;
+            if (softcap > 0.0f) {
+                float t = tanhf(raw / softcap);
+                score = softcap * t;
+                ds_draw = 1.0f - t * t;
+            }
+            float p = expf(score - lse_val);
+            float ds_raw = p * (dp - d_val) * ds_draw * scale;
+            for (unsigned long long d = 0; d < head_dim; ++d) {
+                dk_acc[d] = fmaf(ds_raw, q[q_off + d], dk_acc[d]);
+                dv_acc[d] = fmaf(p, dout[q_off + d], dv_acc[d]);
+            }
+        }
+    }
+
+    for (unsigned long long d = 0; d < head_dim; ++d) {
+        dk[k_off + d] = dk_acc[d];
+        dv[k_off + d] = dv_acc[d];
+    }
+}
+
 // 6. Cascade / Shared-Prefix Exact 2-Stage LSE Merge
 __global__ void synop_cascade_merge_lse(
     const float* __restrict__ o1,

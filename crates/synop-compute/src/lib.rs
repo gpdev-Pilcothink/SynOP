@@ -224,8 +224,9 @@ pub use kv_compress_ops::{
 };
 pub use serving_attn::{
     absorbed_mla_paged_attention, attention_sink_decode, attention_sink_decode_ex,
-    cascade_merge_lse, flash_attn_varlen, i32_tensor_from_slice, paged_attention_splitk,
-    paged_kv_scatter, KvCacheStorageMode, PagedAttentionParams, VarlenFlashAttnParams,
+    cascade_merge_lse, flash_attn_varlen, flash_attn_varlen_bwd, i32_tensor_from_slice,
+    paged_attention_splitk, paged_kv_scatter, KvCacheStorageMode, PagedAttentionParams,
+    VarlenFlashAttnParams,
 };
 pub use turboquant::{
     turboquant_dequantize_kv, turboquant_dequantize_slots, turboquant_flash_attention,

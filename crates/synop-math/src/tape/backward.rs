@@ -1,10 +1,10 @@
 use synop_compute::{
     ComputeError, ComputeResult, DenseTensor, activation_bwd, adaptive_avg_pool2d_bwd,
     aelif_step_bwd, avg_pool2d_bwd, batchnorm2d_bwd, bias_bwd, cast_bf16_to_f32, cast_f32_to_bf16,
-    conv1d_bwd, conv2d_bwd, dropout, embedding_bwd, gcn_aggregate_bwd, groupnorm_bwd,
-    layernorm_bwd, lif_step_bwd, matmul_ex, max_pool2d_bwd, mul, rmsnorm_bwd, rope_bwd,
-    rope_scaled_varlen_bwd, scale_f32, sdpa_bwd, softmax_bwd, sub, swiglu_bwd, transpose_12,
-    zero_f32,
+    conv1d_bwd, conv2d_bwd, dropout, embedding_bwd, flash_attn_varlen_bwd, gcn_aggregate_bwd,
+    groupnorm_bwd, layernorm_bwd, lif_step_bwd, matmul_ex, max_pool2d_bwd, mul, rmsnorm_bwd,
+    rope_bwd, rope_scaled_varlen_bwd, scale_f32, sdpa_bwd, softmax_bwd, sub, swiglu_bwd,
+    transpose_12, zero_f32,
 };
 use synop_dtype::ScalarDType;
 use synop_opschema::PrecisionPolicy;
@@ -494,6 +494,41 @@ impl Tape {
                         o_val,
                         lse_val,
                         *is_causal,
+                    )?;
+                    if self.nodes[q.0].requires_grad {
+                        store.accumulate(&self.ctx, *q, dq)?;
+                    }
+                    if self.nodes[k.0].requires_grad {
+                        store.accumulate(&self.ctx, *k, dk)?;
+                    }
+                    if self.nodes[v.0].requires_grad {
+                        store.accumulate(&self.ctx, *v, dv)?;
+                    }
+                }
+                OpRecord::FlashAttnVarlen {
+                    q,
+                    k,
+                    v,
+                    q_val,
+                    k_val,
+                    v_val,
+                    o_val,
+                    lse_val,
+                    cu_seqlens_q,
+                    cu_seqlens_k,
+                    params,
+                } => {
+                    let (dq, dk, dv) = flash_attn_varlen_bwd(
+                        &self.ctx,
+                        &dy,
+                        q_val,
+                        k_val,
+                        v_val,
+                        o_val,
+                        lse_val,
+                        cu_seqlens_q,
+                        cu_seqlens_k,
+                        params,
                     )?;
                     if self.nodes[q.0].requires_grad {
                         store.accumulate(&self.ctx, *q, dq)?;

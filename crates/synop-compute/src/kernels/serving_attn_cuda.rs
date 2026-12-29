@@ -3,6 +3,8 @@
 //! - `synop_paged_attn_splitk_stage1` + `synop_paged_attn_splitk_reduce` (PagedAttention + FlashDecoding
 //!   Split-K with exact LSE reduction, GQA, sliding window, Gemma softcap, on-the-fly INT8/FP8 KV dequant!)
 //! - `synop_flash_attn_varlen_fwd` (Zero-Padding Ragged `cu_seqlens_q`/`cu_seqlens_k` FlashAttention)
+//! - `synop_flash_attn_varlen_bwd_delta` / `synop_flash_attn_varlen_bwd_dq` / `synop_flash_attn_varlen_bwd_dkv`
+//!   ($O(T)$-memory FlashAttention-2 Varlen Backward with GQA, bottom-right causal, sliding window, softcap)
 //! - `synop_cascade_merge_lse` (Exact 2-Stage Shared-Prefix Cascade LSE Merge)
 //! - `synop_absorbed_mla_paged_fwd` (DeepSeek Absorbed MLA directly over compressed `c_KV` pages)
 
@@ -199,6 +201,118 @@ pub fn cuda_flash_attn_varlen(
     let total = total_q * h_q;
     let args = KernelArgs::new(LaunchGrid::new_1d(total.div_ceil(128) as u32, 128), &bufs, &scalars);
     ctx.device().launch(ctx.stream().as_ref(), kern.as_ref(), &args, &ctx.exec_ctx())?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cuda_flash_attn_varlen_bwd(
+    ctx: &ComputeContext,
+    dout: &DenseTensor,
+    q: &DenseTensor,
+    k: &DenseTensor,
+    v: &DenseTensor,
+    out: &DenseTensor,
+    lse: &DenseTensor,
+    cu_seqlens_q: &DenseTensor,
+    cu_seqlens_k: &DenseTensor,
+    params: &VarlenFlashAttnParams,
+    dq: &mut DenseTensor,
+    dk: &mut DenseTensor,
+    dv: &mut DenseTensor,
+) -> ComputeResult<()> {
+    let qd = q.dims();
+    let (total_q, h_q, head_dim) = (qd[0], qd[1], qd[2]);
+    let kd = k.dims();
+    let (total_k, h_kv) = (kd[0], kd[1]);
+    let batch = cu_seqlens_q.dims()[0] - 1;
+    let is_causal_u64 = if params.is_causal { 1u64 } else { 0u64 };
+    let sw_u64 = params.sliding_window.unwrap_or(0) as u64;
+    let scale_bits = params.scale.to_bits() as u64;
+    let softcap_bits = params.logit_softcap.filter(|&c| c > 0.0).unwrap_or(0.0).to_bits() as u64;
+
+    let delta = DenseTensor::allocate(
+        ctx,
+        &[total_q.max(1) as i64, h_q as i64],
+        synop_dtype::ScalarDType::F32,
+    )?;
+
+    if total_q > 0 {
+        let total_th = total_q * h_q;
+        let k_delta = compile_srv_fn(ctx, "synop_flash_attn_varlen_bwd_delta")?;
+        let bufs_delta: [&dyn DeviceBuffer; 3] = [dout.buffer(), out.buffer(), delta.buffer()];
+        let scalars_delta = [total_th as u64, head_dim as u64];
+        let args_delta = KernelArgs::new(
+            LaunchGrid::new_1d(total_th.div_ceil(128) as u32, 128),
+            &bufs_delta,
+            &scalars_delta,
+        );
+        ctx.device().launch(ctx.stream().as_ref(), k_delta.as_ref(), &args_delta, &ctx.exec_ctx())?;
+
+        let k_dq = compile_srv_fn(ctx, "synop_flash_attn_varlen_bwd_dq")?;
+        let bufs_dq: [&dyn DeviceBuffer; 9] = [
+            dout.buffer(),
+            q.buffer(),
+            k.buffer(),
+            v.buffer(),
+            lse.buffer(),
+            delta.buffer(),
+            cu_seqlens_q.buffer(),
+            cu_seqlens_k.buffer(),
+            dq.buffer(),
+        ];
+        let scalars_dq = [
+            batch as u64,
+            total_q as u64,
+            h_q as u64,
+            h_kv as u64,
+            head_dim as u64,
+            is_causal_u64,
+            sw_u64,
+            scale_bits,
+            softcap_bits,
+        ];
+        let args_dq = KernelArgs::new(
+            LaunchGrid::new_1d(total_th.div_ceil(128) as u32, 128),
+            &bufs_dq,
+            &scalars_dq,
+        );
+        ctx.device().launch(ctx.stream().as_ref(), k_dq.as_ref(), &args_dq, &ctx.exec_ctx())?;
+    }
+
+    if total_k > 0 {
+        let total_kh = total_k * h_kv;
+        let k_dkv = compile_srv_fn(ctx, "synop_flash_attn_varlen_bwd_dkv")?;
+        let bufs_dkv: [&dyn DeviceBuffer; 10] = [
+            dout.buffer(),
+            q.buffer(),
+            k.buffer(),
+            v.buffer(),
+            lse.buffer(),
+            delta.buffer(),
+            cu_seqlens_q.buffer(),
+            cu_seqlens_k.buffer(),
+            dk.buffer(),
+            dv.buffer(),
+        ];
+        let scalars_dkv = [
+            batch as u64,
+            total_k as u64,
+            h_q as u64,
+            h_kv as u64,
+            head_dim as u64,
+            is_causal_u64,
+            sw_u64,
+            scale_bits,
+            softcap_bits,
+        ];
+        let args_dkv = KernelArgs::new(
+            LaunchGrid::new_1d(total_kh.div_ceil(128) as u32, 128),
+            &bufs_dkv,
+            &scalars_dkv,
+        );
+        ctx.device().launch(ctx.stream().as_ref(), k_dkv.as_ref(), &args_dkv, &ctx.exec_ctx())?;
+    }
+
     Ok(())
 }
 

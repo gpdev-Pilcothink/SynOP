@@ -3,34 +3,36 @@
 //!
 //! Combines three pillars of long-context continued pretraining & length adaptation on top of
 //! `synop-compute` and `synop-math` reverse-mode autograd (`Tape`):
-//! 1. **Varlen Document Packing with Position-ID Boundary Reset**
+//! 1. **Varlen Document Packing with Position-ID Boundary Reset ($O(T)$ memory)**
 //!    ([`pack_documents_for_length_adaptation`]): packs variable-length token documents into
 //!    fixed-budget sequences with exact `cu_seqlens[B + 1]`, per-document `position_ids` resetting
-//!    to `0` at every document boundary, block-diagonal causal attention masks (`[T, T]`, `0.0`
-//!    inside the same document where `k <= q`, `-1e9` across document boundaries or future tokens),
-//!    and next-token targets masked with [`IGNORE_INDEX`] (`-100`) at every document end so
-//!    cross-entropy loss never bleeds across packed documents.
+//!    to `0` at every document boundary, $O(1)$ mask queries / lazy [`DocumentPackedBatch::build_block_causal_mask`]
+//!    without eagerly allocating an $O(T^2)$ `[T, T]` mask buffer, and next-token targets masked
+//!    with [`IGNORE_INDEX`] (`-100`) at every document end so cross-entropy loss never bleeds
+//!    across packed documents.
 //! 2. **Progressive Context Extension Curriculum** ([`ContextExtensionStage`],
 //!    [`ContextExtensionCurriculum`]): stages length extension (e.g., `4K -> 16K -> 64K -> 128K`)
 //!    with per-stage `target_seq_len`, ABF `rope_theta`, [`RopeScalingConfig`] (`Standard`, `YaRN`,
 //!    `DynamicNtk`, `Llama3`, `LongRoPE`, `Linear`, `NtkAware`), `lr_scale`, and `num_steps`,
 //!    building the active [`RopeFreqTable`] via [`RopeFreqTable::build`].
-//! 3. **Real Autograd Training Step** ([`ContextExtensionTrainer`]): executes real `synop_math::Tape`
-//!    forward + backward through `Tape::rope_scaled_varlen`, block-diagonal causal attention,
-//!    boundary-masked cross-entropy (`Tape::cross_entropy_loss_ex`), fused gradient finiteness
-//!    verification (`VerifiedGrads`), and fused `AdamW`/`Sgd` parameter updates.
+//! 3. **Real $O(T)$-Memory Autograd Training Step** ([`ContextExtensionTrainer`]): executes real
+//!    `synop_math::Tape` forward + backward through `Tape::rope_scaled_varlen`,
+//!    `Tape::flash_attn_varlen` (true $O(T)$-memory ragged FlashAttention-2 forward/backward with
+//!    strict `cu_seqlens` document isolation), boundary-masked cross-entropy
+//!    (`Tape::cross_entropy_loss_ex`), fused gradient finiteness verification (`VerifiedGrads`),
+//!    and fused `AdamW`/`Sgd` parameter updates.
 
 use std::sync::Arc;
 
 use synop_compute::{
-    BinaryBroadcastOp, ComputeContext, ComputeError, DenseTensor, LossReduction, RopeFreqTable,
-    RopeScalingConfig,
+    ComputeContext, ComputeError, DenseTensor, LossReduction, RopeFreqTable, RopeScalingConfig,
+    VarlenFlashAttnParams, i32_tensor_from_slice,
 };
 use synop_dtype::PositiveF32;
 use synop_math::{AdamW, AdamWConfig, Optimizer, Sgd, SgdConfig, Tape, VerifiedGrads};
 
 use crate::core::config::{FrameworkError, FrameworkResult};
-use crate::core::numeric::{ensure_finite_f32, ensure_finite_f64};
+use crate::core::numeric::ensure_finite_f64;
 
 /// Canonical ignore label placed at every packed document-end boundary so next-token loss
 /// never predicts the first token of a subsequent packed document.
@@ -56,14 +58,16 @@ fn map_compute_err(context: &str, err: ComputeError) -> FrameworkError {
 // 1. Varlen Document Packing with Position-ID Reset & Block-Diagonal Isolation
 // ============================================================================
 
-/// A single fixed-budget varlen-packed sequence of variable-length token documents.
+/// A single fixed-budget varlen-packed sequence of variable-length token documents using strictly
+/// $O(T)$ host memory (no eager $O(T^2)$ `[T, T]` attention mask allocation).
 ///
 /// Invariants:
 /// - `input_ids.len() == target_ids.len() == loss_mask.len() == position_ids.len() == doc_ids.len() == packed_tokens`
 /// - `cu_seqlens.len() == num_documents + 1`, starting at `0` and ending at `packed_tokens`
 /// - `position_ids` resets to `0` at every `cu_seqlens[d]` document start
-/// - `attention_mask` has length `packed_tokens * packed_tokens` in row-major `[T, T]`, with
-///   `0.0` iff `doc_ids[q] == doc_ids[k] && k <= q` and [`ATTENTION_MASK_BLOCKED`] (`-1e9`) otherwise
+/// - Block-diagonal causal mask is evaluated lazily via [`Self::mask_value`] ($O(1)$) or
+///   [`Self::build_block_causal_mask`] (explicit diagnostic materialization), while training
+///   dispatches directly to $O(T)$-memory `Tape::flash_attn_varlen` via `cu_seqlens`
 /// - `target_ids[cu_seqlens[d + 1] - 1] == IGNORE_INDEX` (`-100`) and `loss_mask[..] == false`
 ///   at every document-end boundary
 /// - `padding_tokens_saved = num_documents * max_seq_len - packed_tokens` (savings relative to
@@ -76,7 +80,6 @@ pub struct DocumentPackedBatch {
     pub position_ids: Vec<i32>,
     pub doc_ids: Vec<u32>,
     pub cu_seqlens: Vec<u32>,
-    pub attention_mask: Vec<f32>,
     pub max_seq_len: usize,
     pub num_documents: usize,
     pub packed_tokens: usize,
@@ -96,10 +99,37 @@ impl DocumentPackedBatch {
         self.loss_mask.iter().filter(|&&m| m).count()
     }
 
-    /// Reads the additive attention mask bias at query `q` and key `k`.
+    /// Evaluates the block-diagonal causal attention mask bias at query `q` and key `k` in $O(1)$
+    /// without allocating an $O(T^2)$ mask buffer (`0.0` iff same document and `k <= q`, else
+    /// [`ATTENTION_MASK_BLOCKED`]).
     #[inline]
     pub fn mask_value(&self, q: usize, k: usize) -> f32 {
-        self.attention_mask[q * self.packed_tokens + k]
+        if self.doc_ids[q] == self.doc_ids[k] && k <= q {
+            0.0f32
+        } else {
+            ATTENTION_MASK_BLOCKED
+        }
+    }
+
+    /// Lazily materializes the dense `[T, T]` row-major block-diagonal causal attention mask
+    /// (`0.0` iff `doc_ids[q] == doc_ids[k] && k <= q`, [`ATTENTION_MASK_BLOCKED`] otherwise)
+    /// for diagnostics or small-sequence inspection.
+    ///
+    /// Production $O(T)$-memory training passes [`Self::cu_seqlens`] directly to
+    /// `Tape::flash_attn_varlen` and never allocates this `[T, T]` buffer.
+    pub fn build_block_causal_mask(&self) -> Vec<f32> {
+        let t = self.packed_tokens;
+        let mut mask = vec![ATTENTION_MASK_BLOCKED; t * t];
+        for q in 0..t {
+            let q_doc = self.doc_ids[q];
+            let row = q * t;
+            for k in 0..=q {
+                if self.doc_ids[k] == q_doc {
+                    mask[row + k] = 0.0f32;
+                }
+            }
+        }
+        mask
     }
 
     /// Converts signed [`Self::target_ids`] (`-100` for ignored boundaries) into `U32` targets
@@ -117,11 +147,16 @@ impl DocumentPackedBatch {
             .collect()
     }
 
-    /// Validates all structural, boundary-isolation, and finiteness invariants of the packed batch.
+    /// Validates all structural and boundary-isolation invariants of the packed batch in $O(T)$.
     pub fn validate(&self) -> FrameworkResult<()> {
         let t = self.packed_tokens;
         if t == 0 || self.num_documents == 0 {
             return Err(FrameworkError::EmptyBatch("DocumentPackedBatch::validate"));
+        }
+        if t > i32::MAX as usize {
+            return Err(FrameworkError::InvalidConfig(format!(
+                "packed_tokens ({t}) exceeds i32::MAX for cu_seqlens"
+            )));
         }
         if self.input_ids.len() != t
             || self.target_ids.len() != t
@@ -174,13 +209,6 @@ impl DocumentPackedBatch {
                 )));
             }
         }
-        if self.attention_mask.len() != t * t {
-            return Err(FrameworkError::ShapeMismatch {
-                expected: format!("attention_mask length {}", t * t),
-                actual: format!("{}", self.attention_mask.len()),
-            });
-        }
-        ensure_finite_f32("DocumentPackedBatch::attention_mask", &self.attention_mask)?;
         Ok(())
     }
 
@@ -224,17 +252,6 @@ impl DocumentPackedBatch {
             cu_seqlens.push(offset as u32);
         }
 
-        let mut attention_mask = vec![ATTENTION_MASK_BLOCKED; packed_tokens * packed_tokens];
-        for q in 0..packed_tokens {
-            let q_doc = doc_ids[q];
-            let row = q * packed_tokens;
-            for k in 0..=q {
-                if doc_ids[k] == q_doc {
-                    attention_mask[row + k] = 0.0f32;
-                }
-            }
-        }
-
         let unpacked_budget_slots = num_documents.saturating_mul(max_seq_len);
         let padding_tokens_saved = unpacked_budget_slots.saturating_sub(packed_tokens);
 
@@ -245,7 +262,6 @@ impl DocumentPackedBatch {
             position_ids,
             doc_ids,
             cu_seqlens,
-            attention_mask,
             max_seq_len,
             num_documents,
             packed_tokens,
@@ -593,6 +609,8 @@ pub struct ContextExtensionConfig {
     pub head_dim: usize,
     pub rotary_dim: usize,
     pub interleaved_rope: bool,
+    pub sliding_window: Option<usize>,
+    pub logit_softcap: Option<f32>,
     pub rms_norm_eps: f32,
     pub base_lr: f32,
     pub max_grad_norm: Option<f32>,
@@ -609,6 +627,8 @@ impl Default for ContextExtensionConfig {
             head_dim: 8,
             rotary_dim: 8,
             interleaved_rope: false,
+            sliding_window: None,
+            logit_softcap: None,
             rms_norm_eps: 1e-5,
             base_lr: 1e-2,
             max_grad_norm: Some(1.0),
@@ -646,6 +666,20 @@ impl ContextExtensionConfig {
                 "rotary_dim ({}) must be even, >= 2, and <= head_dim ({})",
                 self.rotary_dim, self.head_dim
             )));
+        }
+        if let Some(window) = self.sliding_window {
+            if window == 0 {
+                return Err(FrameworkError::InvalidConfig(
+                    "sliding_window must be >= 1 when specified".to_owned(),
+                ));
+            }
+        }
+        if let Some(cap) = self.logit_softcap {
+            if !cap.is_finite() || cap <= 0.0 {
+                return Err(FrameworkError::InvalidConfig(format!(
+                    "logit_softcap must be finite and > 0, got {cap}"
+                )));
+            }
         }
         if !self.rms_norm_eps.is_finite() || self.rms_norm_eps <= 0.0 {
             return Err(FrameworkError::InvalidConfig(format!(
@@ -938,13 +972,21 @@ impl ContextExtensionTrainer {
 
         let input_ids_t = DenseTensor::from_u32_slice(&self.ctx, &[t as i64], &batch.input_ids)
             .map_err(|e| map_compute_err("ContextExtensionTrainer::input_ids", e))?;
-        let mask_t = DenseTensor::from_f32_slice_finite(
+        let cu_seqlens_i32: Vec<i32> = batch
+            .cu_seqlens
+            .iter()
+            .map(|&v| {
+                i32::try_from(v).map_err(|_| {
+                    FrameworkError::InvalidConfig(format!("cu_seqlens entry {v} exceeds i32::MAX"))
+                })
+            })
+            .collect::<FrameworkResult<Vec<i32>>>()?;
+        let cu_seqlens_t = i32_tensor_from_slice(
             &self.ctx,
-            &[1, t as i64, t as i64],
-            &batch.attention_mask,
+            &[cu_seqlens_i32.len() as i64],
+            &cu_seqlens_i32,
         )
-        .map_err(|e| map_compute_err("ContextExtensionTrainer::attention_mask", e))?;
-        let mask_leaf = tape.leaf(mask_t, false);
+        .map_err(|e| map_compute_err("ContextExtensionTrainer::cu_seqlens", e))?;
 
         // 1. Token embedding + Pre-attention RMSNorm
         let x = tape
@@ -972,7 +1014,7 @@ impl ContextExtensionTrainer {
         let k_3d = tape
             .reshape(&k_proj, &shape_thd)
             .map_err(|e| map_compute_err("ContextExtensionTrainer::reshape_k", e))?;
-        let v_3d = tape
+        let v_thd = tape
             .reshape(&v_proj, &shape_thd)
             .map_err(|e| map_compute_err("ContextExtensionTrainer::reshape_v", e))?;
 
@@ -994,38 +1036,25 @@ impl ContextExtensionTrainer {
             )
             .map_err(|e| map_compute_err("ContextExtensionTrainer::rope_k", e))?;
 
-        // 4. Block-diagonal causal packed attention: [H, T, D] @ [H, D, T] -> [H, T, T]
-        let q_htd = tape
-            .permute(&q_rope, &[1, 0, 2])
-            .map_err(|e| map_compute_err("ContextExtensionTrainer::permute_q", e))?;
-        let k_htd = tape
-            .permute(&k_rope, &[1, 0, 2])
-            .map_err(|e| map_compute_err("ContextExtensionTrainer::permute_k", e))?;
-        let v_htd = tape
-            .permute(&v_3d, &[1, 0, 2])
-            .map_err(|e| map_compute_err("ContextExtensionTrainer::permute_v", e))?;
-
-        let scores = tape
-            .matmul(&q_htd, &k_htd, true)
-            .map_err(|e| map_compute_err("ContextExtensionTrainer::qk_matmul", e))?;
-        let attn_scale = 1.0f32 / (d as f32).sqrt();
-        let scaled_scores = tape
-            .scale(&scores, attn_scale)
-            .map_err(|e| map_compute_err("ContextExtensionTrainer::scale_scores", e))?;
-        let masked_scores = tape
-            .binary_broadcast(&scaled_scores, &mask_leaf, BinaryBroadcastOp::Add)
-            .map_err(|e| map_compute_err("ContextExtensionTrainer::mask_scores", e))?;
-        let attn_probs = tape
-            .softmax(&masked_scores)
-            .map_err(|e| map_compute_err("ContextExtensionTrainer::softmax", e))?;
-        let attn_out_htd = tape
-            .matmul(&attn_probs, &v_htd, false)
-            .map_err(|e| map_compute_err("ContextExtensionTrainer::pv_matmul", e))?;
+        // 4. True O(T)-memory Varlen FlashAttention-2 directly on packed [T, H, D]
+        let attn_params = VarlenFlashAttnParams {
+            scale: 1.0f32 / (d as f32).sqrt(),
+            is_causal: true,
+            sliding_window: self.config.sliding_window,
+            logit_softcap: self.config.logit_softcap,
+        };
+        let attn_out_thd = tape
+            .flash_attn_varlen(
+                &q_rope,
+                &k_rope,
+                &v_thd,
+                &cu_seqlens_t,
+                &cu_seqlens_t,
+                &attn_params,
+            )
+            .map_err(|e| map_compute_err("ContextExtensionTrainer::flash_attn_varlen", e))?;
 
         // 5. Merge heads + residual + output RMSNorm + LM head
-        let attn_out_thd = tape
-            .permute(&attn_out_htd, &[1, 0, 2])
-            .map_err(|e| map_compute_err("ContextExtensionTrainer::permute_out", e))?;
         let attn_flat = tape
             .reshape(&attn_out_thd, &[t as i64, hidden as i64])
             .map_err(|e| map_compute_err("ContextExtensionTrainer::reshape_out", e))?;
@@ -1209,8 +1238,10 @@ mod tests {
         assert_eq!(batch.active_target_tokens(), 6);
         assert_eq!(batch.padding_tokens_saved, 3 * max_seq_len - 9);
 
-        // Verify exact block-diagonal causal mask:
+        // Verify exact block-diagonal causal mask via both O(1) mask_value and lazy build_block_causal_mask:
         // 0.0 iff same document AND k <= q; -1e9 across document boundaries or future tokens.
+        let dense_mask = batch.build_block_causal_mask();
+        assert_eq!(dense_mask.len(), batch.packed_tokens * batch.packed_tokens);
         for q in 0..batch.packed_tokens {
             for k in 0..batch.packed_tokens {
                 let expected = if batch.doc_ids[q] == batch.doc_ids[k] && k <= q {
@@ -1221,7 +1252,12 @@ mod tests {
                 assert_eq!(
                     batch.mask_value(q, k),
                     expected,
-                    "mask mismatch at (q={q}, k={k})"
+                    "mask_value mismatch at (q={q}, k={k})"
+                );
+                assert_eq!(
+                    dense_mask[q * batch.packed_tokens + k],
+                    expected,
+                    "build_block_causal_mask mismatch at (q={q}, k={k})"
                 );
             }
         }
@@ -1364,6 +1400,8 @@ mod tests {
             head_dim: 8,
             rotary_dim,
             interleaved_rope: false,
+            sliding_window: None,
+            logit_softcap: None,
             rms_norm_eps: 1e-5,
             base_lr: 3e-2,
             max_grad_norm: Some(2.0),
@@ -1465,15 +1503,15 @@ mod tests {
         let logits_a = trainer.forward_logits(batch_a).unwrap().to_f32_vec(&ctx).unwrap();
         let logits_b = trainer.forward_logits(batch_b).unwrap().to_f32_vec(&ctx).unwrap();
 
-        // Doc 1 (tokens 3..6) must produce bit-identical / <=1e-6 logits despite completely different Doc 0
+        // Doc 1 (tokens 3..6) must produce bit-identical logits despite completely different Doc 0
         let vocab = 24usize;
         let max_doc1_diff = logits_a[3 * vocab..6 * vocab]
             .iter()
             .zip(logits_b[3 * vocab..6 * vocab].iter())
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
-        assert!(
-            max_doc1_diff < 1e-5,
+        assert_eq!(
+            max_doc1_diff, 0.0,
             "cross-document leakage detected in doc 1 logits: max_diff={max_doc1_diff:.2e}"
         );
 
@@ -1483,12 +1521,67 @@ mod tests {
         for _ in 0..5 {
             last = trainer.train_step(batch_a).unwrap();
         }
+        println!(
+            "[ContextExtensionTrainer isolation+SGD] max_doc1_diff={max_doc1_diff:.2e} | sgd_loss={:.4} -> {:.4}",
+            m0.loss, last.loss
+        );
         assert!(last.loss.is_finite() && last.grad_norm > 0.0);
         assert!(
             last.loss < m0.loss,
             "SGD step loss did not decrease: {} -> {}",
             m0.loss,
             last.loss
+        );
+    }
+
+    #[test]
+    fn test_pack_32k_sequence_is_strictly_o_t_memory() {
+        let max_seq_len = 32_768usize;
+        let doc_lens = [4_096usize, 8_192, 6_000, 10_000, 4_480];
+        assert_eq!(doc_lens.iter().sum::<usize>(), max_seq_len);
+
+        let docs: Vec<Vec<u32>> = doc_lens
+            .iter()
+            .enumerate()
+            .map(|(d, &len)| {
+                (0..len)
+                    .map(|i| ((d * 100 + i) % 1024) as u32)
+                    .collect()
+            })
+            .collect();
+
+        // Must complete instantaneously in strictly O(T) memory without allocating a 32768^2 (4 GB) mask
+        let batches = pack_documents_for_length_adaptation(&docs, max_seq_len).unwrap();
+        assert_eq!(batches.len(), 1);
+        let batch = &batches[0];
+
+        assert_eq!(batch.packed_tokens, max_seq_len);
+        assert_eq!(batch.num_documents, doc_lens.len());
+        assert_eq!(
+            batch.cu_seqlens,
+            vec![0, 4_096, 12_288, 18_288, 28_288, 32_768]
+        );
+        assert_eq!(batch.active_target_tokens(), max_seq_len - doc_lens.len());
+        assert_eq!(
+            batch.padding_tokens_saved,
+            doc_lens.len() * max_seq_len - max_seq_len
+        );
+
+        for d in 0..batch.num_documents {
+            let start = batch.cu_seqlens[d] as usize;
+            let end = batch.cu_seqlens[d + 1] as usize;
+            assert_eq!(batch.position_ids[start], 0);
+            assert_eq!(batch.position_ids[end - 1], (end - start - 1) as i32);
+            assert_eq!(batch.target_ids[end - 1], IGNORE_INDEX);
+            assert!(!batch.loss_mask[end - 1]);
+            assert_eq!(batch.mask_value(end - 1, start), 0.0);
+            if start > 0 {
+                assert_eq!(batch.mask_value(start, start - 1), ATTENTION_MASK_BLOCKED);
+            }
+        }
+        println!(
+            "[ContextExtension O(T) 32K pack] packed_tokens={} | num_docs={} | padding_saved={}",
+            batch.packed_tokens, batch.num_documents, batch.padding_tokens_saved
         );
     }
 }

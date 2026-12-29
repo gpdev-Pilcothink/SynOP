@@ -1,9 +1,10 @@
 use synop_compute::{
-    ActivationOp, ComputeResult, DenseTensor, RopeFreqTable, activation, adaptive_avg_pool2d, add,
-    add_bias, avg_pool2d, batchnorm2d, bce_with_logits_fwd_bwd, cast_bf16_to_f32, cast_f32_to_bf16,
-    conv1d, conv2d, cross_entropy_fwd_bwd, dropout, embedding, groupnorm, huber_loss_fwd_bwd,
-    kl_div_fwd_bwd, l1_loss_fwd_bwd, layernorm, matmul_ex, max_pool2d, mse_loss_fwd_bwd, mul,
-    rmsnorm, rope, rope_scaled_varlen_fwd, scale_f32, sdpa, softmax, sub, swiglu, transpose_12,
+    ActivationOp, ComputeResult, DenseTensor, RopeFreqTable, VarlenFlashAttnParams, activation,
+    adaptive_avg_pool2d, add, add_bias, avg_pool2d, batchnorm2d, bce_with_logits_fwd_bwd,
+    cast_bf16_to_f32, cast_f32_to_bf16, conv1d, conv2d, cross_entropy_fwd_bwd, dropout, embedding,
+    flash_attn_varlen, groupnorm, huber_loss_fwd_bwd, kl_div_fwd_bwd, l1_loss_fwd_bwd, layernorm,
+    matmul_ex, max_pool2d, mse_loss_fwd_bwd, mul, rmsnorm, rope, rope_scaled_varlen_fwd, scale_f32,
+    sdpa, softmax, sub, swiglu, transpose_12,
 };
 use synop_dtype::ScalarDType;
 use synop_opschema::PrecisionPolicy;
@@ -211,6 +212,51 @@ impl Tape {
                 o_val: out.clone(),
                 lse_val: lse,
                 is_causal,
+            }
+        } else {
+            OpRecord::Leaf
+        };
+        Ok(self.push(out, req, op))
+    }
+
+    /// Zero-padding ragged/varlen $O(T)$-memory FlashAttention-2 with GQA, bottom-right causal
+    /// masking, sliding window, and optional logit soft-capping.
+    ///
+    /// - `q`: `[total_q, H_q, D]` (F32)
+    /// - `k`, `v`: `[total_k, H_kv, D]` (F32, `H_q % H_kv == 0`)
+    /// - `cu_seqlens_q`, `cu_seqlens_k`: `[B + 1]` (I32)
+    pub fn flash_attn_varlen(
+        &mut self,
+        q: &TrackedTensor,
+        k: &TrackedTensor,
+        v: &TrackedTensor,
+        cu_seqlens_q: &DenseTensor,
+        cu_seqlens_k: &DenseTensor,
+        params: &VarlenFlashAttnParams,
+    ) -> ComputeResult<TrackedTensor> {
+        let (out, lse) = flash_attn_varlen(
+            &self.ctx,
+            &q.data,
+            &k.data,
+            &v.data,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            params,
+        )?;
+        let req = q.requires_grad || k.requires_grad || v.requires_grad;
+        let op = if req {
+            OpRecord::FlashAttnVarlen {
+                q: q.id,
+                k: k.id,
+                v: v.id,
+                q_val: q.data.clone(),
+                k_val: k.data.clone(),
+                v_val: v.data.clone(),
+                o_val: out.clone(),
+                lse_val: lse,
+                cu_seqlens_q: cu_seqlens_q.clone(),
+                cu_seqlens_k: cu_seqlens_k.clone(),
+                params: *params,
             }
         } else {
             OpRecord::Leaf
@@ -605,7 +651,10 @@ impl Tape {
 
 #[cfg(test)]
 mod tests {
-    use synop_compute::{ComputeContext, DenseTensor, RopeFreqTable, RopeScalingConfig};
+    use synop_compute::{
+        ComputeContext, DenseTensor, RopeFreqTable, RopeScalingConfig, VarlenFlashAttnParams,
+        i32_tensor_from_slice,
+    };
 
     use super::*;
 
@@ -713,5 +762,131 @@ mod tests {
                 max_err
             );
         }
+    }
+
+    #[test]
+    fn flash_attn_varlen_autograd_matches_finite_diff() {
+        let ctx = ComputeContext::cpu(2).unwrap();
+        let cu_data = [0i32, 3, 7, 9];
+        let total_tokens = 9usize;
+        let h_q = 4usize;
+        let h_kv = 2usize;
+        let head_dim = 8usize;
+
+        let q_shape = [total_tokens as i64, h_q as i64, head_dim as i64];
+        let kv_shape = [total_tokens as i64, h_kv as i64, head_dim as i64];
+        let q_numel = total_tokens * h_q * head_dim;
+        let kv_numel = total_tokens * h_kv * head_dim;
+
+        let q_data: Vec<f32> = deterministic_vec(q_numel, 1001)
+            .into_iter()
+            .map(|x| x * 0.5)
+            .collect();
+        let k_data: Vec<f32> = deterministic_vec(kv_numel, 1002)
+            .into_iter()
+            .map(|x| x * 0.5)
+            .collect();
+        let v_data: Vec<f32> = deterministic_vec(kv_numel, 1003)
+            .into_iter()
+            .map(|x| x * 0.5)
+            .collect();
+        let dy_data: Vec<f32> = deterministic_vec(q_numel, 1004)
+            .into_iter()
+            .map(|x| x * 0.25)
+            .collect();
+
+        let cu_t = i32_tensor_from_slice(&ctx, &[cu_data.len() as i64], &cu_data).unwrap();
+        let mut params = VarlenFlashAttnParams::causal(head_dim);
+        params.logit_softcap = Some(10.0);
+
+        let mut tape = Tape::new(ctx.clone());
+        let q_leaf = tape.leaf(DenseTensor::from_f32_slice(&ctx, &q_shape, &q_data).unwrap(), true);
+        let k_leaf = tape.leaf(DenseTensor::from_f32_slice(&ctx, &kv_shape, &k_data).unwrap(), true);
+        let v_leaf = tape.leaf(DenseTensor::from_f32_slice(&ctx, &kv_shape, &v_data).unwrap(), true);
+
+        let y_node = tape
+            .flash_attn_varlen(&q_leaf, &k_leaf, &v_leaf, &cu_t, &cu_t, &params)
+            .unwrap();
+
+        let dy_t = DenseTensor::from_f32_slice(&ctx, &q_shape, &dy_data).unwrap();
+        let grads = tape.backward(&y_node, dy_t.clone()).unwrap();
+        let dq_bwd = grads.get(&q_leaf).unwrap().to_f32_vec(&ctx).unwrap();
+        let dk_bwd = grads.get(&k_leaf).unwrap().to_f32_vec(&ctx).unwrap();
+        let dv_bwd = grads.get(&v_leaf).unwrap().to_f32_vec(&ctx).unwrap();
+
+        // Also verify Tape::grad reachability pruning path produces identical (dq, dk, dv)
+        let grad_api = tape
+            .grad(&[&y_node], &[dy_t], &[&q_leaf, &k_leaf, &v_leaf], false)
+            .unwrap();
+        assert_eq!(dq_bwd, grad_api[0].as_ref().unwrap().to_f32_vec(&ctx).unwrap());
+        assert_eq!(dk_bwd, grad_api[1].as_ref().unwrap().to_f32_vec(&ctx).unwrap());
+        assert_eq!(dv_bwd, grad_api[2].as_ref().unwrap().to_f32_vec(&ctx).unwrap());
+
+        let eval_loss = |q_v: &[f32], k_v: &[f32], v_v: &[f32]| -> f64 {
+            let mut t = Tape::new(ctx.clone());
+            let ql = t.leaf(DenseTensor::from_f32_slice(&ctx, &q_shape, q_v).unwrap(), false);
+            let kl = t.leaf(DenseTensor::from_f32_slice(&ctx, &kv_shape, k_v).unwrap(), false);
+            let vl = t.leaf(DenseTensor::from_f32_slice(&ctx, &kv_shape, v_v).unwrap(), false);
+            let out = t
+                .flash_attn_varlen(&ql, &kl, &vl, &cu_t, &cu_t, &params)
+                .unwrap()
+                .data()
+                .to_f32_vec(&ctx)
+                .unwrap();
+            out.iter()
+                .zip(dy_data.iter())
+                .map(|(&y, &g)| (y as f64) * (g as f64))
+                .sum()
+        };
+
+        let eps = 1e-3_f32;
+        let mut max_err_q = 0.0_f32;
+        for i in 0..q_numel {
+            let mut qp = q_data.clone();
+            let mut qm = q_data.clone();
+            qp[i] += eps;
+            qm[i] -= eps;
+            let num = ((eval_loss(&qp, &k_data, &v_data) - eval_loss(&qm, &k_data, &v_data))
+                / (2.0 * eps as f64)) as f32;
+            max_err_q = max_err_q.max((dq_bwd[i] - num).abs());
+        }
+
+        let mut max_err_k = 0.0_f32;
+        for i in 0..kv_numel {
+            let mut kp = k_data.clone();
+            let mut km = k_data.clone();
+            kp[i] += eps;
+            km[i] -= eps;
+            let num = ((eval_loss(&q_data, &kp, &v_data) - eval_loss(&q_data, &km, &v_data))
+                / (2.0 * eps as f64)) as f32;
+            max_err_k = max_err_k.max((dk_bwd[i] - num).abs());
+        }
+
+        let mut max_err_v = 0.0_f32;
+        for i in 0..kv_numel {
+            let mut vp = v_data.clone();
+            let mut vm = v_data.clone();
+            vp[i] += eps;
+            vm[i] -= eps;
+            let num = ((eval_loss(&q_data, &k_data, &vp) - eval_loss(&q_data, &k_data, &vm))
+                / (2.0 * eps as f64)) as f32;
+            max_err_v = max_err_v.max((dv_bwd[i] - num).abs());
+        }
+
+        println!(
+            "[synop-math Tape::flash_attn_varlen FD] cu=[0,3,7,9] GQA 4/2 causal softcap=10.0 | max_err_dq={max_err_q:.2e}, max_err_dk={max_err_k:.2e}, max_err_dv={max_err_v:.2e}"
+        );
+        assert!(
+            max_err_q < 1e-4,
+            "Tape::flash_attn_varlen dQ FD error {max_err_q:.2e} >= 1e-4"
+        );
+        assert!(
+            max_err_k < 1e-4,
+            "Tape::flash_attn_varlen dK FD error {max_err_k:.2e} >= 1e-4"
+        );
+        assert!(
+            max_err_v < 1e-4,
+            "Tape::flash_attn_varlen dV FD error {max_err_v:.2e} >= 1e-4"
+        );
     }
 }

@@ -1,7 +1,7 @@
 use synop_compute::{
     ActivationOp, AelifParams, BinaryBroadcastOp, ComputeContext, ComputeError, ComputeResult,
     DenseTensor, HashGridConfig, InterpolateMode, MutKey, PadMode, RopeFreqTable,
-    SurrogateGradKind, TensorMutAssign, UnaryMathOp, VoxelRulebook, add,
+    SurrogateGradKind, TensorMutAssign, UnaryMathOp, VarlenFlashAttnParams, VoxelRulebook, add,
 };
 #[cfg(doc)]
 use super::Tape;
@@ -96,6 +96,19 @@ pub(super) enum OpRecord {
         o_val: DenseTensor,
         lse_val: DenseTensor,
         is_causal: bool,
+    },
+    FlashAttnVarlen {
+        q: NodeId,
+        k: NodeId,
+        v: NodeId,
+        q_val: DenseTensor,
+        k_val: DenseTensor,
+        v_val: DenseTensor,
+        o_val: DenseTensor,
+        lse_val: DenseTensor,
+        cu_seqlens_q: DenseTensor,
+        cu_seqlens_k: DenseTensor,
+        params: VarlenFlashAttnParams,
     },
     Msa2SparseAttn {
         q: NodeId,

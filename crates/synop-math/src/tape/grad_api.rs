@@ -60,7 +60,7 @@ impl OpRecord {
                 f(*gate);
                 f(*up);
             }
-            OpRecord::Sdpa { q, k, v, .. } => {
+            OpRecord::Sdpa { q, k, v, .. } | OpRecord::FlashAttnVarlen { q, k, v, .. } => {
                 f(*q);
                 f(*k);
                 f(*v);
