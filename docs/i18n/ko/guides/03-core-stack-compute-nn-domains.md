@@ -6,7 +6,7 @@
 - **보장** | 외부 런타임 크레이트 0개, 하드웨어 경계 상위 `#![forbid(unsafe_code)]`, 순환 재빌드 0건입니다.
 :::
 
-> **먼저 알아둘 용어**: **비순환 DAG**는 하위 크레이트가 상위 크레이트를 거꾸로 참조하지 않는 한 방향 의존 구조입니다. **VJP(Vector-Jacobian Product)**는 역방향 자동미분의 핵심 행렬곱이며, **SSA(Static Single Assignment)**는 모든 중간 변수에 값을 한 번만 대입해 최적화(죽은 코드 제거·커널 융합)를 쉽게 만드는 정적 그래프 표현입니다. *(쉬운 개념 입문서: [`DenseTensor`와 `CachingAllocator`](../concepts/dense-tensor-and-caching-allocator.html) · [시퀀스 믹싱과 어텐션](../concepts/sequence-mixing-and-attention.html) · [Eager Tape vs 정적 SSA IrGraph](../concepts/eager-tape-vs-static-ssa-graph.html) · [양자화 코덱·TurboQuant·Philox](../concepts/quantization-and-philox-determinism.html))*
+> **먼저 알아둘 용어**: **비순환 DAG**는 하위 크레이트가 상위 크레이트를 거꾸로 참조하지 않는 한 방향 의존 구조입니다. **VJP(Vector-Jacobian Product)**는 역방향 자동미분의 핵심 행렬곱이며, **SSA(Static Single Assignment)**는 모든 중간 변수에 값을 한 번만 대입해 최적화(죽은 코드 제거·커널 융합)를 쉽게 만드는 정적 그래프 표현입니다. *(쉬운 개념 입문서: [`DenseTensor`와 `CachingAllocator`](../concepts/dense-tensor-and-caching-allocator.html) · [시퀀스 믹싱과 어텐션](../concepts/sequence-mixing-and-attention.html) · [Eager Tape vs 정적 SSA IrGraph](../concepts/eager-tape-vs-static-ssa-graph.html) · [양자화 코덱·TurboQuant·Philox](../concepts/quantization-and-philox-determinism.html) · [연속 배칭 · 무패딩 Varlen 패킹 및 YaRN 장문맥 적응](../concepts/continuous-batching-varlen-and-yarn-adaptation.html))*
 
 ---
 
@@ -386,7 +386,7 @@ assert [s.shape for s in sharded.local_shards()] == [[2, 4], [2, 4]]
 | 커널 진입점 | 최적 용도 | 동작 방식 |
 | :--- | :--- | :--- |
 | `flash_attn_dispatch` | 학습 및 프리필 | `resolve_flash_attention_version`을 통해 FA1/FA2 타일링, FA3 Hopper `wgmma`(`flash_attn_fa3_hopper_wgmma_bf16`), FA4 Blackwell `tcgen05`(`flash_attn_fa4_blackwell_tcgen05_bf16`)를 자동 선택. |
-| `flash_attn_varlen` | 패킹된 가변 배치 | 누적 `cu_seqlens` 오프셋으로 패딩 없는 가변 길이 어텐션 수행. |
+| `flash_attn_varlen` / `flash_attn_varlen_bwd` | 패킹된 가변 배치 및 $O(T)$ 장문맥 학습 | 누적 `cu_seqlens` 오프셋(`varlen_pack`)으로 무패딩 가변 어텐션과 $O(T)$ 역전파(CPU 스트리밍 + 무원자 3단계 CUDA NVRTC `delta`/`dq`/`dkv`) 수행; 7종 `RopeScalingConfig`(`rope_scaled_varlen_{fwd,bwd}`) 및 `Tape::{rope_scaled_varlen, flash_attn_varlen}`과 연동. ([연속 배칭 · 무패딩 Varlen 패킹 및 YaRN 장문맥 적응](../concepts/continuous-batching-varlen-and-yarn-adaptation.html)) |
 | `paged_attention_splitk` | 장문 컨텍스트 디코딩 | 비연속 물리 페이지 위의 긴 KV 시퀀스를 스레드블록으로 분할 처리. |
 | `absorbed_mla_paged_attention` | DeepSeek V2/V3/V4 MLA | $W_{UK}$/$W_{UV}$를 Q/O에 흡수해 압축 잠재 $c_{KV}$ 페이지에 직접 어텐션 수행(KV RAM 4–16배 절감). |
 | `block_diffusion_attn_fwd` | LLaDA / TiDAR / DFlash | 단일 패스 인과 프리픽스 + 양방향 블록 마스크(`BlockDiffMaskTag`). |

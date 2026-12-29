@@ -204,6 +204,15 @@ Under strict `#![forbid(unsafe_code)]` and `INV-5` (zero Layer 6 training import
 
 See the dedicated concept guide: [Native CUTLASS 3.x Engine (CuTe + PVT/EVT) & SubCubic-LLM](../concepts/cutlass-cute-evt-and-subcubic-llm.md).
 
+### Zero-Padding Varlen Continuous Batching & YaRN Long-Context Serving (`synop-serve` + External `SynOP-Serve`)
+
+Across Layer 5 and external `SynOP-Serve` (preserving strict `INV-5`), SynOP eliminates padding bubbles in mixed prefill + decode batches and auto-configures long-context RoPE scaling directly from HuggingFace checkpoints:
+
+- **Varlen Batch Packing & Single-Kernel KV Fast Path**: `VarlenBatchPacker::{pack_step_plan, pack_mixed_inputs}` builds `VarlenPackedBatch` (`VarlenSeqSlot` / `VarlenSlotKind`) for `ComposableKvCache::attend_varlen_packed_layer`, dispatching a single `flash_attn_varlen` kernel with bottom-right causal alignment (`local_k <= local_q + (k_len - q_len)`) for mixed chunked-prefill + decode batches while falling back safely for DuoAttention/AttentionSink/SnapKV/FastKV/Quantized mixed policies (`max_abs_err < 1e-5` vs. sequential).
+- **Online Continuous Batching & HF `rope_scaling` Auto-Load (External `SynOP-Serve`)**: `LlmModel::forward_varlen_packed` (`StandardDecoderLlm` native single-GEMM ragged `[total_tokens, H]` forward) powers `UniversalLlmEngine::{submit_continuous_request, step_continuous_varlen, take_continuous_output, generate_continuous_varlen_batch}` (+ PyO3 bindings) with verified 100% greedy token parity, while `UniversalHfConfig::parse_rope_scaling()` auto-loads all 7 `RopeScalingConfig` variants (`Standard`, `Linear`, `NtkAware`, `DynamicNtk`, `YaRN`, `Llama3`, `LongRoPE`) into Standard, MoE, and DeepSeek MLA models.
+
+See the dedicated concept guide: [Continuous Batching, Zero-Padding Varlen Packing & YaRN Adaptation](../concepts/continuous-batching-varlen-and-yarn-adaptation.html).
+
 ---
 
 ## 4. Runnable Serving & Multi-LoRA Examples

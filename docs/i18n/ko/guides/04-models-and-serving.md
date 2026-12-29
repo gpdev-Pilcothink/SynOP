@@ -6,7 +6,7 @@
 - **보장** | 엄격한 `INV-5` 분리(학습 루프 0, 옵티마이저 0, LoRA/CoW 분기 시 기본 가중치 복사 0)와 수학적으로 무손실인 기각 샘플링을 보장합니다.
 :::
 
-> **먼저 알아둘 용어**: **페이징 KV 풀(`PagedKvPool`)**은 OS 가상 메모리처럼 긴 문맥의 Key-Value 버퍼를 고정 크기 블록으로 쪼개 관리해 빈틈(단편화)을 없앱니다. **프리픽스 래딕스 캐시(`PrefixRadixCache`)**는 여러 요청이 공유하는 시스템 프롬프트의 KV 블록을 복사 없이 참조 카운트만 올려 재사용하며, **TurboQuant**는 블록별 min/max 메타데이터 없이 `Philox` 직교 회전 + `Lloyd-Max` + 1비트 `QJL`로 KV를 3~4비트까지 압축합니다. *(쉬운 개념 입문서: [`PagedKvPool`과 `PrefixRadixCache`](../concepts/paged-kv-and-radix-prefix-cache.html) · [제로 피클 Safetensors와 GGUF](../concepts/zero-pickle-safetensors-and-gguf.html))*
+> **먼저 알아둘 용어**: **페이징 KV 풀(`PagedKvPool`)**은 OS 가상 메모리처럼 긴 문맥의 Key-Value 버퍼를 고정 크기 블록으로 쪼개 관리해 빈틈(단편화)을 없앱니다. **프리픽스 래딕스 캐시(`PrefixRadixCache`)**는 여러 요청이 공유하는 시스템 프롬프트의 KV 블록을 복사 없이 참조 카운트만 올려 재사용하며, **TurboQuant**는 블록별 min/max 메타데이터 없이 `Philox` 직교 회전 + `Lloyd-Max` + 1비트 `QJL`로 KV를 3~4비트까지 압축합니다. *(쉬운 개념 입문서: [`PagedKvPool`과 `PrefixRadixCache`](../concepts/paged-kv-and-radix-prefix-cache.html) · [제로 피클 Safetensors와 GGUF](../concepts/zero-pickle-safetensors-and-gguf.html) · [연속 배칭 · 무패딩 Varlen 패킹 및 YaRN 장문맥 적응](../concepts/continuous-batching-varlen-and-yarn-adaptation.html))*
 
 ---
 
@@ -143,6 +143,11 @@ M1–M4 4계층 통합 메모리 제로카피 버퍼, 3계층 AOT Metallib 캐�
 @card [VULKAN / TPU / OOT] 모바일, Cloud TPU 및 NPU
 Android/데스크톱/UE5/Unity(`InMemoryFrameTransport`)용 Vulkan 1.3 SPIR-V + Timeline Semaphore, Cloud TPU v4–v6e용 OpenXLA PJRT(`libtpu.so`), 커스텀 NPU용 개방형 `HalDeviceRegistry`(`OOT_BASE`)를 지원합니다.
 :::
+
+### 무패딩 Varlen 연속 배칭 및 YaRN 장문맥 서빙 (`synop-serve` + 외부 `SynOP-Serve`)
+
+- **Varlen 패킹 및 단일 커널 KV 패스트 패스**: `VarlenBatchPacker::{pack_step_plan, pack_mixed_inputs}`가 구성한 `VarlenPackedBatch`를 `ComposableKvCache::attend_varlen_packed_layer`로 실행해 혼합 청크 프리필+디코딩 배치를 우하단 인과 정렬(`local_k <= local_q + (k_len - q_len)`) 단일 `flash_attn_varlen` 커널로 처리하며(순차 실행 대비 `max_abs_err < 1e-5`), DuoAttention·AttentionSink·SnapKV·FastKV·양자화 혼합 배치에서는 안전한 폴백 경로로 자동 전환합니다.
+- **온라인 연속 배칭 및 HF `rope_scaling` 자동 로드 (외부 `SynOP-Serve`, `INV-5`)**: `LlmModel::forward_varlen_packed`(`StandardDecoderLlm` 네이티브 단일 GEMM `[total_tokens, H]`)와 `UniversalLlmEngine::{submit_continuous_request, step_continuous_varlen, take_continuous_output, generate_continuous_varlen_batch}`(PyO3 바인딩 포함)가 단일 시퀀스 `generate()` 대비 100% 그리디 토큰 동등성을 보장하며, `UniversalHfConfig::parse_rope_scaling()`이 7종 `RopeScalingConfig`(YaRN/Llama3/LongRoPE 등)를 Standard·MoE·DeepSeek MLA 모델에 자동 로드합니다. 자세한 설계와 수치 검증은 [연속 배칭 · 무패딩 Varlen 패킹 및 YaRN 장문맥 적응](../concepts/continuous-batching-varlen-and-yarn-adaptation.html)을 참조합니다.
 
 ---
 

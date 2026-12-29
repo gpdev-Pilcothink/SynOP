@@ -2,7 +2,7 @@
   "schema_version": 1,
   "project": "SynOP",
   "version": "0.0.1",
-  "generated_utc": "2026-12-27T16:02:22Z",
+  "generated_utc": "2026-12-29T01:04:58Z",
   "repository": "https://github.com/synop-rs/SynOP",
   "docs_url": "https://synop-rs.github.io/SynOP",
   "available_locales": [
@@ -19,7 +19,7 @@
     "core_ops": 63,
     "ffi_c99_symbols": 1863,
     "ffi_fixed_pods": 195,
-    "live_rl_trainers": 31,
+    "live_rl_trainers": 32,
     "translate_dialects": 7,
     "translate_hf_families": 20,
     "translate_rewrite_ops": 58,
@@ -35,10 +35,10 @@
       "Java 23 (Panama FFM) / Kotlin Multiplatform / Android JNI / iOS cinterop",
       "Go (cgo on libsynop_ffi)"
     ],
-    "multi_lang_commands_and_symbols": 10098,
+    "multi_lang_commands_and_symbols": 10128,
     "symbols_by_language": {
       "cli": 20,
-      "rust": 2436,
+      "rust": 2466,
       "python": 1081,
       "ts": 1048,
       "cpp": 526,
@@ -48,7 +48,7 @@
       "go": 245
     },
     "dedicated_spec_pages": 321,
-    "concept_primers": 25,
+    "concept_primers": 26,
     "pod_schemas_extracted": 195
   },
   "crates": [
@@ -999,6 +999,10 @@
     {
       "name": "DreamerTrainer",
       "family": "world"
+    },
+    {
+      "name": "ContextExtensionTrainer",
+      "family": "supervised"
     },
     {
       "name": "SftTrainer",

@@ -279,6 +279,26 @@ EXTRA_CONCEPTS_META: list[dict[str, Any]] = [
         "category": "dtype-opschema",
     },
     {
+        "slug": "continuous-batching-varlen-and-yarn-adaptation",
+        "titles": {
+            "en": "Continuous Batching, Zero-Padding Varlen Packing & YaRN Adaptation",
+            "ko": "연속 배칭 · 무패딩 Varlen 패킹 및 YaRN 장문맥 적응",
+            "fr": "Batching continu, packing varlen sans padding & adaptation YaRN",
+            "de": "Continuous Batching, Zero-Padding-Varlen-Packing & YaRN-Adaption",
+            "es": "Batching continuo, empaquetado varlen sin relleno y adaptación YaRN",
+            "zh": "连续批处理、零填充 Varlen 打包与 YaRN 长上下文适配",
+        },
+        "descs": {
+            "en": "Zero-padding varlen packing (varlen_pack, VarlenBatchPacker, ComposableKvCache fast path), external SynOP-Serve online continuous batching, 7-variant YaRN/Long-Context RoPE scaling with HF auto-load, O(T) flash_attn_varlen_bwd (CPU + race-free 3-stage CUDA NVRTC), Autograd Tape ops, and L6 32K-128K ContextExtensionTrainer.",
+            "ko": "무패딩 가변 패킹(varlen_pack·VarlenBatchPacker·ComposableKvCache 단일 커널 패스트 패스), 외부 SynOP-Serve 온라인 연속 배칭, HF rope_scaling 자동 로드를 포함한 7종 YaRN/장문맥 RoPE 스케일링, O(T) flash_attn_varlen_bwd(CPU + 무원자 3단계 CUDA NVRTC), Autograd Tape 연산 및 L6 32K–128K ContextExtensionTrainer.",
+            "fr": "Packing varlen sans padding (varlen_pack, VarlenBatchPacker, voie rapide ComposableKvCache), batching continu en ligne dans SynOP-Serve, 7 variantes de mise à l'échelle RoPE/YaRN avec chargement HF automatique, flash_attn_varlen_bwd en O(T) (CPU + NVRTC CUDA 3 étapes sans atomicAdd), opérations Autograd Tape et ContextExtensionTrainer 32K–128K.",
+            "de": "Zero-Padding-Varlen-Packing (varlen_pack, VarlenBatchPacker, ComposableKvCache-Fast-Path), Online-Continuous-Batching in SynOP-Serve, 7-Varianten-YaRN/Long-Context-RoPE-Skalierung mit HF-Auto-Load, O(T)-flash_attn_varlen_bwd (CPU + atomikfreies 3-Stufen-CUDA-NVRTC), Autograd-Tape-Ops und L6-ContextExtensionTrainer (32K–128K).",
+            "es": "Empaquetado varlen sin relleno (varlen_pack, VarlenBatchPacker, ruta rápida ComposableKvCache), batching continuo en línea en SynOP-Serve, escalado RoPE/YaRN de 7 variantes con carga automática HF, flash_attn_varlen_bwd en O(T) (CPU + CUDA NVRTC en 3 etapas sin atomicAdd), ops de Autograd Tape y ContextExtensionTrainer 32K–128K.",
+            "zh": "零填充变长序列打包（varlen_pack、VarlenBatchPacker、ComposableKvCache 单核快速路径）、外部 SynOP-Serve 在线连续批处理、支持 HF 自动加载的 7 种 YaRN/长上下文 RoPE 缩放、O(T) 内存 flash_attn_varlen_bwd（CPU + 无原子操作三阶段 CUDA NVRTC）、Autograd Tape 算子与 L6 32K–128K ContextExtensionTrainer。",
+        },
+        "category": "model-serve",
+    },
+    {
         "slug": "calibrated-decisions-and-rlcd",
         "titles": {
             "en": "Calibrated System-1 Decisions & RLCD",
