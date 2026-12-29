@@ -29,6 +29,7 @@ pub mod fsdp;
 pub mod fsdp2;
 pub mod llm_parallel;
 pub mod magisparse;
+pub mod megamoe_ep;
 pub mod mesh;
 pub mod nccl_sys;
 pub mod parallel;
@@ -72,6 +73,11 @@ pub use magisparse::{
     FragmentCausalBound, HierarchicalExchangeMode, HierarchicalExchangeStats,
     HierarchicalKvExchange, KvClipStats, MagiSparseBalancePolicy, MagiSparseCpEngine,
     MagiSparseDispatchPlan, MagiSparseDispatcher, MaskAwareKvClipper, SeqChunkSlice,
+};
+pub use megamoe_ep::{
+    megamoe_ep_overlapped_all_ranks, EpCombinedToken, EpDispatchedToken, EpOverlapOp,
+    EpOverlapSchedule, EpOverlapStage, EpOverlapTelemetry, EpSymmetricBuffer,
+    MegaMoeEpAllRanksOutput, MegaMoeEpConfig, MegaMoeEpOverlapScheduler,
 };
 pub use mesh::{init_device_mesh, DeviceMesh, MeshAxisGroup};
 pub use nccl_sys::{NcclApiVTable, NcclDataType, NcclRedOp, NcclUniqueId, NCCL_SPLIT_NOCOLOR};

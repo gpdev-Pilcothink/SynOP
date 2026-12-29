@@ -65,6 +65,18 @@ impl OpRecord {
                 f(*k);
                 f(*v);
             }
+            OpRecord::MegaMoeFused {
+                x,
+                topk_weights,
+                w_gate_up,
+                w_down,
+                ..
+            } => {
+                f(*x);
+                f(*topk_weights);
+                f(*w_gate_up);
+                f(*w_down);
+            }
             OpRecord::Msa2SparseAttn { q, kv_shared, .. } => {
                 f(*q);
                 f(*kv_shared);

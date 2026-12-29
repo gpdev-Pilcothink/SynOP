@@ -92,6 +92,7 @@ pub mod sparse_ops;
 pub mod flash_attn_port;
 pub mod frontier_ops;
 pub mod kernels;
+pub mod megamoe;
 pub mod ops;
 pub mod quant_linear_ops;
 pub mod sdpa_plugin;
@@ -120,6 +121,12 @@ pub use cute::{
     TiledMmaAtom,
 };
 pub use evt::{evt_matmul, EpilogueNode, EvtPlan, PrologueVisitor, MAX_EVT_DEPTH};
+pub use megamoe::{
+    megamoe_fused_bwd, megamoe_fused_fwd, quantize_dequantize_block_scaled, MegaMoeBwdOutput,
+    MegaMoeConfig, MegaMoeFwdOutput, MegaMoePersistentPlan, MegaMoeQuantMode,
+    MegaMoeQuantizedWeights, MegaMoeTileWorkItem, MEGAMOE_CUDA_SRC, MXFP8_E4M3FN_MAX,
+    NVFP4_E2M1_CODEBOOK, NVFP4_E2M1_MAX,
+};
 pub use subcubic::{
     pack_swiglu_interleaved_weights, subcubic_matmul, subcubic_matmul_swiglu_fused,
     subcubic_matmul_with_cached_weights, PrecomputedWeightInputSums, SubCubicConfig,

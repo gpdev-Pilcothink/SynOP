@@ -2,9 +2,9 @@ use synop_compute::{
     ComputeError, ComputeResult, DenseTensor, activation_bwd, adaptive_avg_pool2d_bwd,
     aelif_step_bwd, avg_pool2d_bwd, batchnorm2d_bwd, bias_bwd, cast_bf16_to_f32, cast_f32_to_bf16,
     conv1d_bwd, conv2d_bwd, dropout, embedding_bwd, flash_attn_varlen_bwd, gcn_aggregate_bwd,
-    groupnorm_bwd, layernorm_bwd, lif_step_bwd, matmul_ex, max_pool2d_bwd, mul, rmsnorm_bwd,
-    rope_bwd, rope_scaled_varlen_bwd, scale_f32, sdpa_bwd, softmax_bwd, sub, swiglu_bwd,
-    transpose_12, zero_f32,
+    groupnorm_bwd, layernorm_bwd, lif_step_bwd, matmul_ex, max_pool2d_bwd, megamoe_fused_bwd, mul,
+    rmsnorm_bwd, rope_bwd, rope_scaled_varlen_bwd, scale_f32, sdpa_bwd, softmax_bwd, sub,
+    swiglu_bwd, transpose_12, zero_f32,
 };
 use synop_dtype::ScalarDType;
 use synop_opschema::PrecisionPolicy;
@@ -538,6 +538,41 @@ impl Tape {
                     }
                     if self.nodes[v.0].requires_grad {
                         store.accumulate(&self.ctx, *v, dv)?;
+                    }
+                }
+                OpRecord::MegaMoeFused {
+                    x,
+                    topk_weights,
+                    w_gate_up,
+                    w_down,
+                    x_val,
+                    topk_ids,
+                    topk_weights_val,
+                    w_gate_up_val,
+                    w_down_val,
+                    cfg,
+                } => {
+                    let bwd = megamoe_fused_bwd(
+                        &self.ctx,
+                        &dy,
+                        x_val,
+                        topk_ids,
+                        topk_weights_val,
+                        w_gate_up_val,
+                        w_down_val,
+                        cfg,
+                    )?;
+                    if self.nodes[x.0].requires_grad {
+                        store.accumulate(&self.ctx, *x, bwd.dx)?;
+                    }
+                    if self.nodes[topk_weights.0].requires_grad {
+                        store.accumulate(&self.ctx, *topk_weights, bwd.d_topk_weights)?;
+                    }
+                    if self.nodes[w_gate_up.0].requires_grad {
+                        store.accumulate(&self.ctx, *w_gate_up, bwd.dw_gate_up)?;
+                    }
+                    if self.nodes[w_down.0].requires_grad {
+                        store.accumulate(&self.ctx, *w_down, bwd.dw_down)?;
                     }
                 }
                 OpRecord::Embedding { table, ids, vocab } => {

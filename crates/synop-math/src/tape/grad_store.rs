@@ -1,6 +1,6 @@
 use synop_compute::{
     ActivationOp, AelifParams, BinaryBroadcastOp, ComputeContext, ComputeError, ComputeResult,
-    DenseTensor, HashGridConfig, InterpolateMode, MutKey, PadMode, RopeFreqTable,
+    DenseTensor, HashGridConfig, InterpolateMode, MegaMoeConfig, MutKey, PadMode, RopeFreqTable,
     SurrogateGradKind, TensorMutAssign, UnaryMathOp, VarlenFlashAttnParams, VoxelRulebook, add,
 };
 #[cfg(doc)]
@@ -109,6 +109,18 @@ pub(super) enum OpRecord {
         cu_seqlens_q: DenseTensor,
         cu_seqlens_k: DenseTensor,
         params: VarlenFlashAttnParams,
+    },
+    MegaMoeFused {
+        x: NodeId,
+        topk_weights: NodeId,
+        w_gate_up: NodeId,
+        w_down: NodeId,
+        x_val: DenseTensor,
+        topk_ids: DenseTensor,
+        topk_weights_val: DenseTensor,
+        w_gate_up_val: DenseTensor,
+        w_down_val: DenseTensor,
+        cfg: MegaMoeConfig,
     },
     Msa2SparseAttn {
         q: NodeId,

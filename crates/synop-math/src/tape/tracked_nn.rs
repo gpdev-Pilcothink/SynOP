@@ -1,10 +1,11 @@
 use synop_compute::{
-    ActivationOp, ComputeResult, DenseTensor, RopeFreqTable, VarlenFlashAttnParams, activation,
-    adaptive_avg_pool2d, add, add_bias, avg_pool2d, batchnorm2d, bce_with_logits_fwd_bwd,
-    cast_bf16_to_f32, cast_f32_to_bf16, conv1d, conv2d, cross_entropy_fwd_bwd, dropout, embedding,
-    flash_attn_varlen, groupnorm, huber_loss_fwd_bwd, kl_div_fwd_bwd, l1_loss_fwd_bwd, layernorm,
-    matmul_ex, max_pool2d, mse_loss_fwd_bwd, mul, rmsnorm, rope, rope_scaled_varlen_fwd, scale_f32,
-    sdpa, softmax, sub, swiglu, transpose_12,
+    ActivationOp, ComputeResult, DenseTensor, MegaMoeConfig, RopeFreqTable, VarlenFlashAttnParams,
+    activation, adaptive_avg_pool2d, add, add_bias, avg_pool2d, batchnorm2d,
+    bce_with_logits_fwd_bwd, cast_bf16_to_f32, cast_f32_to_bf16, conv1d, conv2d,
+    cross_entropy_fwd_bwd, dropout, embedding, flash_attn_varlen, groupnorm, huber_loss_fwd_bwd,
+    kl_div_fwd_bwd, l1_loss_fwd_bwd, layernorm, matmul_ex, max_pool2d, megamoe_fused_fwd,
+    mse_loss_fwd_bwd, mul, rmsnorm, rope, rope_scaled_varlen_fwd, scale_f32, sdpa, softmax, sub,
+    swiglu, transpose_12,
 };
 use synop_dtype::ScalarDType;
 use synop_opschema::PrecisionPolicy;
@@ -262,6 +263,56 @@ impl Tape {
             OpRecord::Leaf
         };
         Ok(self.push(out, req, op))
+    }
+
+    /// Single-pass persistent fused MegaMoE forward (`Route -> Gate/Up -> SwiGLU -> Down -> Combine`).
+    ///
+    /// - `x`: `[T, H]` (F32)
+    /// - `topk_ids`: `[T, K]` (I32, values in `0..E`)
+    /// - `topk_weights`: `[T, K]` (F32)
+    /// - `w_gate_up`: `[E, 2 * I, H]` (F32; first `I` rows = gate, next `I` rows = up)
+    /// - `w_down`: `[E, H, I]` (F32)
+    pub fn megamoe_fused(
+        &mut self,
+        x: &TrackedTensor,
+        topk_ids: &DenseTensor,
+        topk_weights: &TrackedTensor,
+        w_gate_up: &TrackedTensor,
+        w_down: &TrackedTensor,
+        cfg: &MegaMoeConfig,
+    ) -> ComputeResult<TrackedTensor> {
+        let fwd = megamoe_fused_fwd(
+            &self.ctx,
+            &x.data,
+            topk_ids,
+            &topk_weights.data,
+            &w_gate_up.data,
+            &w_down.data,
+            None,
+            None,
+            cfg,
+        )?;
+        let req = x.requires_grad
+            || topk_weights.requires_grad
+            || w_gate_up.requires_grad
+            || w_down.requires_grad;
+        let op = if req {
+            OpRecord::MegaMoeFused {
+                x: x.id,
+                topk_weights: topk_weights.id,
+                w_gate_up: w_gate_up.id,
+                w_down: w_down.id,
+                x_val: x.data.clone(),
+                topk_ids: topk_ids.clone(),
+                topk_weights_val: topk_weights.data.clone(),
+                w_gate_up_val: w_gate_up.data.clone(),
+                w_down_val: w_down.data.clone(),
+                cfg: *cfg,
+            }
+        } else {
+            OpRecord::Leaf
+        };
+        Ok(self.push(fwd.out, req, op))
     }
 
     /// Fused Cross-Entropy Loss: records exact `dlogits` on the tape and returns `(loss_f32, loss_node_id)`.
@@ -887,6 +938,190 @@ mod tests {
         assert!(
             max_err_v < 1e-4,
             "Tape::flash_attn_varlen dV FD error {max_err_v:.2e} >= 1e-4"
+        );
+    }
+
+    #[test]
+    fn megamoe_fused_autograd_matches_finite_diff() {
+        let ctx = ComputeContext::cpu(2).unwrap();
+        let num_tokens = 4usize;
+        let top_k = 2usize;
+        let num_experts = 4usize;
+        let hidden_dim = 6usize;
+        let inter_dim = 8usize;
+
+        let x_shape = [num_tokens as i64, hidden_dim as i64];
+        let ids_shape = [num_tokens as i64, top_k as i64];
+        let w_gu_shape = [num_experts as i64, (2 * inter_dim) as i64, hidden_dim as i64];
+        let w_dn_shape = [num_experts as i64, hidden_dim as i64, inter_dim as i64];
+
+        let x_numel = num_tokens * hidden_dim;
+        let tw_numel = num_tokens * top_k;
+        let w_gu_numel = num_experts * 2 * inter_dim * hidden_dim;
+        let w_dn_numel = num_experts * hidden_dim * inter_dim;
+
+        let x_data: Vec<f32> = deterministic_vec(x_numel, 2001)
+            .into_iter()
+            .map(|v| v * 0.5)
+            .collect();
+        let topk_ids_data = [0i32, 2, 1, 2, 3, 0, 1, 3];
+        let topk_w_data = [0.65f32, 0.35, 0.40, 0.60, 0.72, 0.28, 0.55, 0.45];
+        let w_gu_data: Vec<f32> = deterministic_vec(w_gu_numel, 2002)
+            .into_iter()
+            .map(|v| v * 0.4)
+            .collect();
+        let w_dn_data: Vec<f32> = deterministic_vec(w_dn_numel, 2003)
+            .into_iter()
+            .map(|v| v * 0.4)
+            .collect();
+        let dy_data: Vec<f32> = deterministic_vec(x_numel, 2004)
+            .into_iter()
+            .map(|v| v * 0.25)
+            .collect();
+
+        let topk_ids_t = i32_tensor_from_slice(&ctx, &ids_shape, &topk_ids_data).unwrap();
+        let cfg = MegaMoeConfig::new(num_experts, top_k, hidden_dim, inter_dim);
+
+        let mut tape = Tape::new(ctx.clone());
+        let x_leaf = tape.leaf(DenseTensor::from_f32_slice(&ctx, &x_shape, &x_data).unwrap(), true);
+        let tw_leaf = tape.leaf(
+            DenseTensor::from_f32_slice(&ctx, &ids_shape, &topk_w_data).unwrap(),
+            true,
+        );
+        let w_gu_leaf = tape.leaf(
+            DenseTensor::from_f32_slice(&ctx, &w_gu_shape, &w_gu_data).unwrap(),
+            true,
+        );
+        let w_dn_leaf = tape.leaf(
+            DenseTensor::from_f32_slice(&ctx, &w_dn_shape, &w_dn_data).unwrap(),
+            true,
+        );
+
+        let y_node = tape
+            .megamoe_fused(&x_leaf, &topk_ids_t, &tw_leaf, &w_gu_leaf, &w_dn_leaf, &cfg)
+            .unwrap();
+
+        let dy_t = DenseTensor::from_f32_slice(&ctx, &x_shape, &dy_data).unwrap();
+        let grads = tape.backward(&y_node, dy_t.clone()).unwrap();
+        let dx_bwd = grads.get(&x_leaf).unwrap().to_f32_vec(&ctx).unwrap();
+        let dtw_bwd = grads.get(&tw_leaf).unwrap().to_f32_vec(&ctx).unwrap();
+        let dw_gu_bwd = grads.get(&w_gu_leaf).unwrap().to_f32_vec(&ctx).unwrap();
+        let dw_dn_bwd = grads.get(&w_dn_leaf).unwrap().to_f32_vec(&ctx).unwrap();
+
+        // Verify Tape::grad reachability pruning path produces identical gradients.
+        let grad_api = tape
+            .grad(
+                &[&y_node],
+                &[dy_t],
+                &[&x_leaf, &tw_leaf, &w_gu_leaf, &w_dn_leaf],
+                false,
+            )
+            .unwrap();
+        assert_eq!(dx_bwd, grad_api[0].as_ref().unwrap().to_f32_vec(&ctx).unwrap());
+        assert_eq!(dtw_bwd, grad_api[1].as_ref().unwrap().to_f32_vec(&ctx).unwrap());
+        assert_eq!(
+            dw_gu_bwd,
+            grad_api[2].as_ref().unwrap().to_f32_vec(&ctx).unwrap()
+        );
+        assert_eq!(
+            dw_dn_bwd,
+            grad_api[3].as_ref().unwrap().to_f32_vec(&ctx).unwrap()
+        );
+
+        let eval_loss = |xv: &[f32], twv: &[f32], wguv: &[f32], wdnv: &[f32]| -> f64 {
+            let mut t = Tape::new(ctx.clone());
+            let xl = t.leaf(DenseTensor::from_f32_slice(&ctx, &x_shape, xv).unwrap(), false);
+            let twl = t.leaf(
+                DenseTensor::from_f32_slice(&ctx, &ids_shape, twv).unwrap(),
+                false,
+            );
+            let wgul = t.leaf(
+                DenseTensor::from_f32_slice(&ctx, &w_gu_shape, wguv).unwrap(),
+                false,
+            );
+            let wdnl = t.leaf(
+                DenseTensor::from_f32_slice(&ctx, &w_dn_shape, wdnv).unwrap(),
+                false,
+            );
+            let out = t
+                .megamoe_fused(&xl, &topk_ids_t, &twl, &wgul, &wdnl, &cfg)
+                .unwrap()
+                .data()
+                .to_f32_vec(&ctx)
+                .unwrap();
+            out.iter()
+                .zip(dy_data.iter())
+                .map(|(&y, &g)| (y as f64) * (g as f64))
+                .sum()
+        };
+
+        let eps = 1e-3_f32;
+        let mut max_err_dx = 0.0_f32;
+        for i in 0..x_numel {
+            let mut xp = x_data.clone();
+            let mut xm = x_data.clone();
+            xp[i] += eps;
+            xm[i] -= eps;
+            let num = ((eval_loss(&xp, &topk_w_data, &w_gu_data, &w_dn_data)
+                - eval_loss(&xm, &topk_w_data, &w_gu_data, &w_dn_data))
+                / (2.0 * eps as f64)) as f32;
+            max_err_dx = max_err_dx.max((dx_bwd[i] - num).abs());
+        }
+
+        let mut max_err_dtw = 0.0_f32;
+        for i in 0..tw_numel {
+            let mut twp = topk_w_data;
+            let mut twm = topk_w_data;
+            twp[i] += eps;
+            twm[i] -= eps;
+            let num = ((eval_loss(&x_data, &twp, &w_gu_data, &w_dn_data)
+                - eval_loss(&x_data, &twm, &w_gu_data, &w_dn_data))
+                / (2.0 * eps as f64)) as f32;
+            max_err_dtw = max_err_dtw.max((dtw_bwd[i] - num).abs());
+        }
+
+        let mut max_err_dw_gu = 0.0_f32;
+        for i in 0..w_gu_numel {
+            let mut wp = w_gu_data.clone();
+            let mut wm = w_gu_data.clone();
+            wp[i] += eps;
+            wm[i] -= eps;
+            let num = ((eval_loss(&x_data, &topk_w_data, &wp, &w_dn_data)
+                - eval_loss(&x_data, &topk_w_data, &wm, &w_dn_data))
+                / (2.0 * eps as f64)) as f32;
+            max_err_dw_gu = max_err_dw_gu.max((dw_gu_bwd[i] - num).abs());
+        }
+
+        let mut max_err_dw_dn = 0.0_f32;
+        for i in 0..w_dn_numel {
+            let mut wp = w_dn_data.clone();
+            let mut wm = w_dn_data.clone();
+            wp[i] += eps;
+            wm[i] -= eps;
+            let num = ((eval_loss(&x_data, &topk_w_data, &w_gu_data, &wp)
+                - eval_loss(&x_data, &topk_w_data, &w_gu_data, &wm))
+                / (2.0 * eps as f64)) as f32;
+            max_err_dw_dn = max_err_dw_dn.max((dw_dn_bwd[i] - num).abs());
+        }
+
+        println!(
+            "[synop-math Tape::megamoe_fused FD] T={num_tokens} E={num_experts} K={top_k} H={hidden_dim} I={inter_dim} | max_err_dx={max_err_dx:.2e}, max_err_dtw={max_err_dtw:.2e}, max_err_dw_gu={max_err_dw_gu:.2e}, max_err_dw_dn={max_err_dw_dn:.2e}"
+        );
+        assert!(
+            max_err_dx < 1e-4,
+            "Tape::megamoe_fused dx FD error {max_err_dx:.2e} >= 1e-4"
+        );
+        assert!(
+            max_err_dtw < 1e-4,
+            "Tape::megamoe_fused d_topk_weights FD error {max_err_dtw:.2e} >= 1e-4"
+        );
+        assert!(
+            max_err_dw_gu < 1e-4,
+            "Tape::megamoe_fused dw_gate_up FD error {max_err_dw_gu:.2e} >= 1e-4"
+        );
+        assert!(
+            max_err_dw_dn < 1e-4,
+            "Tape::megamoe_fused dw_down FD error {max_err_dw_dn:.2e} >= 1e-4"
         );
     }
 }
