@@ -299,6 +299,26 @@ EXTRA_CONCEPTS_META: list[dict[str, Any]] = [
         "category": "model-serve",
     },
     {
+        "slug": "megamoe-persistent-fused-moe-and-ep-overlap",
+        "titles": {
+            "en": "MegaMoE: Persistent Fused MoE, Block-Scaled FP8/NVFP4 & EP Overlap",
+            "ko": "MegaMoE: 영속 융합 MoE, 블록 스케일 FP8/NVFP4 및 EP 연산-통신 중첩",
+            "fr": "MegaMoE : MoE fusionné persistant, FP8/NVFP4 par blocs & recouvrement EP",
+            "de": "MegaMoE: Persistentes fusioniertes MoE, blockskaliertes FP8/NVFP4 & EP-Overlap",
+            "es": "MegaMoE: MoE fusionado persistente, FP8/NVFP4 por bloques y solapamiento EP",
+            "zh": "MegaMoE：持久化融合 MoE、块缩放 FP8/NVFP4 与 EP 计算通信重叠",
+        },
+        "descs": {
+            "en": "Single-pass persistent fused MoE (megamoe_fused_{fwd,bwd}, MegaMoePersistentPlan, MXFP8 W8A8 / NVFP4 W4A4 block scaling, CUDA NVRTC megamoe.cu), L1.5 EpSymmetricBuffer & 3-stage MegaMoeEpOverlapScheduler (2.250x wave speedup, MXFP8 wire compression), L2 Tape::megamoe_fused autograd, and external SynOP-Serve MoeDecoderLlm::set_megamoe_fused.",
+            "ko": "단일 패스 영속 융합 MoE(megamoe_fused_{fwd,bwd}·MegaMoePersistentPlan·MXFP8 W8A8/NVFP4 W4A4 블록 스케일링·CUDA NVRTC megamoe.cu), L1.5 EpSymmetricBuffer 및 3단계 MegaMoeEpOverlapScheduler(웨이브 2.250x 가속·MXFP8 통신 압축), L2 Tape::megamoe_fused 자동미분, 외부 SynOP-Serve MoeDecoderLlm::set_megamoe_fused.",
+            "fr": "MoE fusionné persistant en une passe (megamoe_fused_{fwd,bwd}, MegaMoePersistentPlan, quantification par blocs MXFP8 W8A8 / NVFP4 W4A4, NVRTC CUDA megamoe.cu), EpSymmetricBuffer L1.5 & ordonnanceur 3 étapes MegaMoeEpOverlapScheduler (accélération 2,250x), autograd Tape::megamoe_fused et MoeDecoderLlm::set_megamoe_fused dans SynOP-Serve.",
+            "de": "Einstufiges persistentes fusioniertes MoE (megamoe_fused_{fwd,bwd}, MegaMoePersistentPlan, blockskaliertes MXFP8 W8A8 / NVFP4 W4A4, CUDA-NVRTC megamoe.cu), L1.5-EpSymmetricBuffer & 3-Stufen-MegaMoeEpOverlapScheduler (2,250x Wave-Speedup), L2-Tape::megamoe_fused-Autograd und MoeDecoderLlm::set_megamoe_fused in SynOP-Serve.",
+            "es": "MoE fusionado persistente en una sola pasada (megamoe_fused_{fwd,bwd}, MegaMoePersistentPlan, cuantización por bloques MXFP8 W8A8 / NVFP4 W4A4, CUDA NVRTC megamoe.cu), EpSymmetricBuffer L1.5 y planificador de 3 etapas MegaMoeEpOverlapScheduler (aceleración 2.250x), autograd Tape::megamoe_fused y MoeDecoderLlm::set_megamoe_fused en SynOP-Serve.",
+            "zh": "单遍持久化融合 MoE（megamoe_fused_{fwd,bwd}、MegaMoePersistentPlan、MXFP8 W8A8 / NVFP4 W4A4 块缩放量化、CUDA NVRTC megamoe.cu）、L1.5 EpSymmetricBuffer 与三阶段 MegaMoeEpOverlapScheduler（2.250x 波次加速与 MXFP8 通信压缩）、L2 Tape::megamoe_fused 自动微分，以及外部 SynOP-Serve MoeDecoderLlm::set_megamoe_fused。",
+        },
+        "category": "model-serve",
+    },
+    {
         "slug": "calibrated-decisions-and-rlcd",
         "titles": {
             "en": "Calibrated System-1 Decisions & RLCD",

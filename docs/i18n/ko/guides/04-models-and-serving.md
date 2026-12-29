@@ -149,6 +149,11 @@ Android/데스크톱/UE5/Unity(`InMemoryFrameTransport`)용 Vulkan 1.3 SPIR-V + 
 - **Varlen 패킹 및 단일 커널 KV 패스트 패스**: `VarlenBatchPacker::{pack_step_plan, pack_mixed_inputs}`가 구성한 `VarlenPackedBatch`를 `ComposableKvCache::attend_varlen_packed_layer`로 실행해 혼합 청크 프리필+디코딩 배치를 우하단 인과 정렬(`local_k <= local_q + (k_len - q_len)`) 단일 `flash_attn_varlen` 커널로 처리하며(순차 실행 대비 `max_abs_err < 1e-5`), DuoAttention·AttentionSink·SnapKV·FastKV·양자화 혼합 배치에서는 안전한 폴백 경로로 자동 전환합니다.
 - **온라인 연속 배칭 및 HF `rope_scaling` 자동 로드 (외부 `SynOP-Serve`, `INV-5`)**: `LlmModel::forward_varlen_packed`(`StandardDecoderLlm` 네이티브 단일 GEMM `[total_tokens, H]`)와 `UniversalLlmEngine::{submit_continuous_request, step_continuous_varlen, take_continuous_output, generate_continuous_varlen_batch}`(PyO3 바인딩 포함)가 단일 시퀀스 `generate()` 대비 100% 그리디 토큰 동등성을 보장하며, `UniversalHfConfig::parse_rope_scaling()`이 7종 `RopeScalingConfig`(YaRN/Llama3/LongRoPE 등)를 Standard·MoE·DeepSeek MLA 모델에 자동 로드합니다. 자세한 설계와 수치 검증은 [연속 배칭 · 무패딩 Varlen 패킹 및 YaRN 장문맥 적응](../concepts/continuous-batching-varlen-and-yarn-adaptation.html)을 참조합니다.
 
+### `MoeDecoderLlm`의 MegaMoE 영속 융합 MoE 서빙 (외부 `SynOP-Serve`, `INV-5`)
+
+- **옵트인 런타임 토글 및 폴백 경로 보존**: 외부 `SynOP-Serve`의 `MoeDecoderLlm::set_megamoe_fused(enabled, quant_mode)`(`is_megamoe_fused()`, `megamoe_quant_mode()`)는 기본값 `false`로 기존 비융합 밀집 MoE 및 양자화 전문가 폴백 경로를 그대로 유지하며, 활성화 시 밀집 F32 SwiGLU 전문가 레이어를 Layer 1 `synop_compute::megamoe_fused_fwd` 단일 패스로 실행합니다.
+- **검증된 서빙 정밀도**: `MegaMoeQuantMode::F32` 모드는 비융합 경로 대비 **`max_err = 1.79e-7`** 동등성을, 블록 스케일 `MegaMoeQuantMode::Mxfp8W8A8 { block_size: 32 }` 모드는 FP32 로짓 대비 **`cos_sim = 0.999993`**을 달성합니다(다중 랭크 샤딩 시 L1.5 `synop-dist::megamoe_ep` 3단계 EP 중첩 연동). 자세한 설계와 수치 검증은 [MegaMoE: 영속 융합 MoE, 블록 스케일 FP8/NVFP4 및 EP 연산-통신 중첩](../concepts/megamoe-persistent-fused-moe-and-ep-overlap.html)을 참조합니다.
+
 ---
 
 ## 4. 실행 가능한 서빙 및 Multi-LoRA 예제

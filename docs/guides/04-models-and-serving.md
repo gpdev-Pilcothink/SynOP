@@ -213,6 +213,15 @@ Across Layer 5 and external `SynOP-Serve` (preserving strict `INV-5`), SynOP eli
 
 See the dedicated concept guide: [Continuous Batching, Zero-Padding Varlen Packing & YaRN Adaptation](../concepts/continuous-batching-varlen-and-yarn-adaptation.html).
 
+### MegaMoE Persistent Fused MoE Serving in `MoeDecoderLlm` (External `SynOP-Serve`, `INV-5`)
+
+Respecting strict `INV-5` isolation, external `SynOP-Serve` wires Layer 1 `synop_compute::megamoe_fused_fwd` directly into `MoeDecoderLlm` as an opt-in single-pass MoE FFN path:
+
+- **Opt-In Runtime Toggle & Fallback Preservation**: `MoeDecoderLlm::set_megamoe_fused(enabled, quant_mode)` (`is_megamoe_fused()`, `megamoe_quant_mode()`) defaults to `false`, preserving existing non-fused dense MoE and quantized expert fallback paths whenever disabled or when a layer holds quantized weights.
+- **Verified Serving Parity**: When enabled on dense F32 SwiGLU expert layers, `MegaMoeQuantMode::F32` matches the unfused path within **`max_err = 1.79e-7`**, while block-scaled `MegaMoeQuantMode::Mxfp8W8A8 { block_size: 32 }` achieves **`cos_sim = 0.999993`** against FP32 logits (with L1.5 `synop-dist::megamoe_ep` providing 3-stage EP overlap for sharded multi-rank deployments).
+
+See the dedicated concept guide: [MegaMoE: Persistent Fused MoE, Block-Scaled FP8/NVFP4 & EP Overlap](../concepts/megamoe-persistent-fused-moe-and-ep-overlap.html).
+
 ---
 
 ## 4. Runnable Serving & Multi-LoRA Examples
